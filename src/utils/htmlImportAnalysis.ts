@@ -49,6 +49,10 @@ function appendHtmlValue(doc: Document, value: string, outputParts: string[], ou
   } else {
     fragment.textContent = value;
   }
+  fragment.querySelectorAll(BLOCK_BOUNDARY_SELECTOR).forEach((node) => {
+    node.before(' ');
+    node.after(' ');
+  });
   outputParts.push(fragment.textContent || '');
   fragment.querySelectorAll('img[src]').forEach((image) => {
     const src = image.getAttribute('src')?.trim();
