@@ -40,6 +40,38 @@ A tabela de administradores não permite que usuários autenticados adicionem a 
 ## Importar HTML
 A importação analisa o conteúdo antes de substituir o e-mail atual e mostra uma estimativa de palavras preservadas, imagens, links e blocos gerados. O conteúdo textual pode ser aproveitado mesmo quando colunas, bordas, espaçamentos e outros detalhes visuais precisam ser simplificados na conversão para blocos.
 
+O importador (`src/utils/htmlParser.ts`) percorre o documento até as folhas de conteúdo, inclusive texto solto entre elementos, e só aplica heurísticas de classificação a contêineres pequenos:
+- **Reconhece:** títulos e subtítulos (por tag ou tamanho de fonte), parágrafos com negrito, itálico, cores e links, listas, imagens com link, botões (inclusive o padrão de tabela "bulletproof"), banners coloridos com título, cupons (borda tracejada ou classe `cupom`/`coupon`), divisores, redes sociais (inclusive linhas só com ícones) e rodapés.
+- **Estilos:** resolve CSS inline, atributos legados (`bgcolor`, `align`, `<font>`), regras de `<style>` com qualquer seletor (`.mcnTextContent p`, `#hero h1`, `td > a.btn`) respeitando a especificidade, herança e unidades (`px`, `pt`, `em`, `rem`, `%`). Media queries com condição (celular, modo escuro) e estados como `:hover` são ignorados.
+- **Imagens de fundo:** um banner com foto de fundo (`background-image` ou atributo `background`) vira um bloco de imagem seguido do texto e do botão que ficavam sobre ela. Texturas de fundo da página inteira não são importadas, e a análise de importação as conta como imagens não reconhecidas.
+- **Variáveis de outras plataformas:** nome e e-mail do Mailchimp (`*|FNAME|*`), Brevo/HubSpot/RD (`{{ contact.FIRSTNAME }}`), Salesforce (`%%first_name%%`), ActiveCampaign (`%FIRSTNAME%`) e Mautic viram `{{nome}}` e `{{email}}`. As que não têm equivalente (por exemplo `*|UNSUB|*`) aparecem como erro na revisão de exportação.
+- **Descarta:** conteúdo oculto (preheaders com `display:none`), pixels de rastreamento, células espaçadoras e o fundo da página/cartão.
+- **E-mails do próprio R9:** HTML gerado pelo editor (preview ou exportação) é reconstruído bloco a bloco, preservando IDs e propriedades.
+
+Os testes em `tests/htmlParser.test.ts` documentam cada caso suportado.
+
+## Segurança dos blocos
+Blocos vindos do Supabase, de importações ou de rascunhos antigos passam por `normalizeBlocks` (`src/utils/blockNormalizer.ts`), que descarta chaves desconhecidas e restringe cores, alinhamentos, tamanhos e fontes a formatos seguros. O compilador também normaliza cada bloco antes de gerar HTML, então dados manipulados diretamente pela API não conseguem injetar atributos no preview.
+
+Aplique também `supabase/migrations/202611130001_validate_mailer_blocks.sql`, que rejeita payloads de blocos malformados (não-array ou grandes demais) em novas gravações, sem alterar as linhas existentes.
+
+## Recursos de edição
+
+- **Assunto e texto de pré-visualização (preheader):** com nenhum bloco selecionado, o painel da direita mostra o assunto e o preheader. O preheader é exportado como texto oculto no topo do e-mail e é lido de volta ao importar um HTML.
+- **Revisão antes de exportar** (`src/utils/emailChecklist.ts`): a janela de exportação abre numa lista de problemas que chegariam ao destinatário. A lista cobre e-mail sem assunto ou preheader, botões sem link ou com link de exemplo, imagens sem hospedagem ou sem descrição, variáveis desconhecidas (`{{empresa}}`), texto com pouco contraste, falta de rodapé e HTML acima de 102 KB (o Gmail corta). Clicar em "Corrigir" seleciona o bloco com problema.
+- **Colunas:** bloco com 2 ou 3 itens lado a lado (imagem, texto e botão por coluna). No celular as colunas ficam empilhadas. O importador reconhece grades de produtos (linhas de tabela com 2–3 células que tenham imagem ou botão).
+- **Kit da marca:** cores de cabeçalho, botões, títulos e textos, fonte, logo, site, redes e rodapé padrão. Os blocos novos já nascem com o kit, e "Salvar e aplicar neste e-mail" recolore o e-mail atual (dá para desfazer com Ctrl+Z). Fica no menu Biblioteca e no painel de configurações do e-mail.
+- **Meus blocos:** o ícone de marcador no painel de um bloco salva esse bloco para reutilizar. Os blocos salvos aparecem no topo de "Adicionar bloco".
+- **Modo escuro na visualização:** a visualização em tela cheia simula como Gmail e Outlook escurecem o e-mail (fundos claros ficam escuros, textos escuros ficam claros, imagens não mudam).
+
+O kit da marca e Meus blocos são **por usuário** e precisam da migração `supabase/migrations/202611130002_brand_kit_and_saved_blocks.sql`. Sem ela, o editor continua funcionando com o kit padrão e mostra um aviso.
+
+## Qualidade do HTML exportado
+
+- **Outlook para Windows:** os botões são exportados também em VML (`v:roundrect`), então aparecem com cantos arredondados e área de clique correta no Outlook, que ignora padding e border-radius em links.
+- **Texto puro:** a aba "Texto puro" da exportação gera a versão `text/plain` do e-mail, com os links por extenso. Cole-a no disparador se ele tiver esse campo.
+- **Imagens otimizadas no envio:** as imagens são redimensionadas para no máximo 1200 px. Fotos e imagens sem transparência viram JPEG comprimido até cerca de 300 KB (WEBP também é convertido, porque o Outlook não o exibe). Imagens com transparência continuam PNG, e GIFs animados não são alterados. Arquivos de até 15 MB são aceitos, porque são comprimidos antes do limite de 5 MB do upload.
+
 ## Rodar localmente
 1. `npm install`
 2. Configure as variáveis de ambiente do Supabase e do Firebase se for usar upload de imagens.

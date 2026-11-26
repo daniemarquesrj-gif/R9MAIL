@@ -1,10 +1,26 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { EmailData, EmailBlock, BlockType, Screen, TransitionType } from '../types';
-import { parseHtmlToBlocks } from '../utils/htmlParser';
-import { normalizeImage } from '../utils/imageNormalizer';
+import { extractEmailMeta, parseHtmlToBlocks } from '../utils/htmlParser';
+import { formatBytes, normalizeImageDetailed } from '../utils/imageNormalizer';
 import { uploadImage, checkImageSize } from '../utils/imageUploader';
-import { compileBlocksToHtml, generateSingleBlockHtml } from '../utils/compiler';
+import { compileBlocksToHtml } from '../utils/compiler';
 import { compileTransportHtml } from '../utils/emailCompiler';
+import { compilePlainText } from '../utils/plainTextCompiler';
+import { runEmailChecklist } from '../utils/emailChecklist';
+import type { ChecklistIssue } from '../utils/emailChecklist';
+import { applyBrandKitToBlocks, createDefaultBlock, DEFAULT_BRAND_KIT } from '../utils/brandKit';
+import type { BrandKit } from '../utils/brandKit';
+import {
+  createSavedBlock,
+  deleteSavedBlock,
+  listSavedBlocks,
+  loadBrandKit,
+  saveBrandKit,
+} from '../utils/personalLibraryStore';
+import type { SavedBlock } from '../utils/personalLibraryStore';
+import { normalizeBlock } from '../utils/blockNormalizer';
+import { BrandKitModal } from '../components/gerador/BrandKitModal';
+import { SaveBlockModal } from '../components/gerador/SaveBlockModal';
 import { sanitizeEmailHtml } from '../utils/security';
 import { RichTextEditorRef } from '../components/RichTextEditor';
 import {
@@ -76,7 +92,7 @@ export const GeradorProScreen: React.FC<GeradorProScreenProps> = ({
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
   const [blocks, setBlocks] = useState<EmailBlock[]>(() => {
     if (emailData.contentSource === 'html' && emailData.customCodeHtml) {
-      const parsed = parseHtmlToBlocks(sanitizeEmailHtml(emailData.customCodeHtml));
+      const parsed = parseHtmlToBlocks(emailData.customCodeHtml);
       if (parsed && parsed.length > 0) return parsed;
     }
     return DEFAULT_BLOCKS;
@@ -520,139 +536,95 @@ export const GeradorProScreen: React.FC<GeradorProScreenProps> = ({
     }
   };
 
+  // ----- Brand kit & saved blocks (per user, Supabase) -----------------------
+  const [brandKit, setBrandKit] = useState<BrandKit>(DEFAULT_BRAND_KIT);
+  const [brandKitError, setBrandKitError] = useState<string | null>(null);
+  const [isBrandKitLoading, setIsBrandKitLoading] = useState(false);
+  const [isBrandKitOpen, setIsBrandKitOpen] = useState(false);
+  const [savedBlocks, setSavedBlocks] = useState<SavedBlock[]>([]);
+  const [savedBlocksError, setSavedBlocksError] = useState<string | null>(null);
+  const [blockToSave, setBlockToSave] = useState<EmailBlock | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setIsBrandKitLoading(true);
+    loadBrandKit()
+      .then((kit) => { if (active) { setBrandKit(kit); setBrandKitError(null); } })
+      .catch((error) => { if (active) setBrandKitError(error instanceof Error ? error.message : 'Não foi possível carregar o kit da marca.'); })
+      .finally(() => { if (active) setIsBrandKitLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  const refreshSavedBlocks = useCallback(() => {
+    listSavedBlocks()
+      .then((list) => { setSavedBlocks(list); setSavedBlocksError(null); })
+      .catch((error) => setSavedBlocksError(error instanceof Error ? error.message : 'Não foi possível carregar seus blocos.'));
+  }, []);
+
+  useEffect(() => { refreshSavedBlocks(); }, [refreshSavedBlocks]);
+
   // Block management handlers
-  const handleAddBlock = (type: BlockType, insertAfterIndex?: number) => {
-    const newId = `block-${Date.now()}`;
-    let newBlock: EmailBlock = { id: newId, type };
-
-    switch (type) {
-      case 'header_text':
-      case 'header':
-        newBlock = {
-          ...newBlock,
-          headerTitle: 'ESTÁCIO\nSUA MATRÍCULA\nCOMEÇA AQUI!',
-          headerSubtitle: 'Condições especiais para estudar na Estácio R9 – Taquara',
-          headerBgColor: '#003bb3',
-          headerTextColor: '#ffffff',
-          headerSubtitleColor: '#ffffff',
-          fontSizePx: 28,
-          headerSubtitleSizePx: 16,
-          alignment: 'center',
-          isBold: true,
-        };
-        break;
-      case 'title':
-        newBlock = {
-          ...newBlock,
-          text: 'Novo Título Principal',
-          fontSizePx: 26,
-          textColor: '#1e1b4b',
-          alignment: 'left',
-          isBold: true,
-        };
-        break;
-      case 'subtitle':
-        newBlock = {
-          ...newBlock,
-          text: 'Insira aqui seu subtítulo curto de apoio',
-          fontSizePx: 18,
-          textColor: '#475569',
-          alignment: 'left',
-        };
-        break;
-      case 'text':
-        newBlock = {
-          ...newBlock,
-          text: 'Novo parágrafo editável. Adicione variáveis como {{nome}} ou {{empresa}} se desejar.',
-          fontSizePx: 15,
-          textColor: '#334155',
-          alignment: 'left',
-          lineHeight: '1.6',
-        };
-        break;
-      case 'button':
-        newBlock = {
-          ...newBlock,
-          buttonLabel: 'Clique Aqui Agora',
-          buttonUrl: 'https://exemplo.com',
-          buttonBgColor: '#4f46e5',
-          buttonTextColor: '#ffffff',
-          buttonWidth: 'auto',
-          alignment: 'center',
-          fontSizePx: 16,
-          isBold: true,
-        };
-        break;
-      case 'image':
-        newBlock = {
-          ...newBlock,
-          imageUrl: '',
-          imageAlt: 'Imagem Ilustrativa',
-          imageCaption: '',
-          imageWidthPx: 600,
-          alignment: 'center',
-          bgColor: '#ffffff',
-        };
-        break;
-      case 'header_image':
-        newBlock = {
-          ...newBlock,
-          imageUrl: '',
-          imageAlt: 'Imagem de Cabeçalho',
-          imageCaption: '',
-          imageWidthPx: 600,
-          alignment: 'center',
-          bgColor: '#ffffff',
-        };
-        break;
-      case 'coupon':
-        newBlock = {
-          ...newBlock,
-          couponCode: 'CUPOMPRO2026',
-          couponDiscount: 'OFERTA ESPECIAL 25% OFF',
-          couponBgColor: '#f0fdf4',
-          couponBorderColor: '#16a34a',
-          fontSizePx: 22,
-          isBold: true,
-        };
-        break;
-      case 'divider':
-        newBlock = {
-          ...newBlock,
-          dividerStyle: 'solid',
-          dividerColor: '#e2e8f0',
-        };
-        break;
-      case 'social':
-        newBlock = {
-          ...newBlock,
-          instagramUrl: 'https://instagram.com',
-          linkedinUrl: 'https://linkedin.com',
-          websiteUrl: 'https://estacio.br',
-        };
-        break;
-      case 'footer':
-        newBlock = {
-          ...newBlock,
-          footerText: 'Enviado para {{email}} por Estácio S.A.\n© 2026 Todos os direitos reservados.',
-          footerBgColor: '#f8fafc',
-          footerTextColor: '#64748b',
-          fontSizePx: 12,
-          alignment: 'center',
-        };
-        break;
-    }
-
+  const insertBlock = (newBlock: EmailBlock, insertAfterIndex?: number) => {
     const nextBlocks = [...blocks];
     if (typeof insertAfterIndex === 'number' && insertAfterIndex >= 0 && insertAfterIndex < nextBlocks.length) {
       nextBlocks.splice(insertAfterIndex + 1, 0, newBlock);
     } else {
       nextBlocks.push(newBlock);
     }
-
     setBlocks(nextBlocks);
-    setSelectedBlockId(newId);
+    setSelectedBlockId(newBlock.id);
     pushToHistory(nextBlocks);
+  };
+
+  const handleInsertSavedBlock = (saved: SavedBlock) => {
+    const copy = normalizeBlock({ ...JSON.parse(JSON.stringify(saved.block)), id: `block-${Date.now()}` });
+    if (!copy) return;
+    insertBlock(copy);
+    showToast(`"${saved.name}" adicionado ao e-mail!`);
+  };
+
+  const handleDeleteSavedBlock = async (saved: SavedBlock) => {
+    if (!window.confirm(`Excluir "${saved.name}" de Meus blocos? Os e-mails que já usam este bloco não mudam.`)) return;
+    try {
+      await deleteSavedBlock(saved.id);
+      setSavedBlocks((list) => list.filter((item) => item.id !== saved.id));
+      showToast('Bloco excluído de Meus blocos.');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Não foi possível excluir o bloco.', 'error');
+    }
+  };
+
+  const handleSaveReusableBlock = async (name: string) => {
+    if (!blockToSave) return;
+    previewCanvasRef.current?.commitInlineEdit();
+    const latest = blocksRef.current.find((b) => b.id === blockToSave.id) || blockToSave;
+    const saved = await createSavedBlock(name, latest);
+    setSavedBlocks((list) => [saved, ...list]);
+    setSavedBlocksError(null);
+    setBlockToSave(null);
+    showToast(`"${saved.name}" salvo em Meus blocos.`);
+  };
+
+  const handleSaveBrandKit = async (kit: BrandKit, applyToEmail: boolean) => {
+    const saved = await saveBrandKit(kit);
+    setBrandKit(saved);
+    setBrandKitError(null);
+    if (applyToEmail) {
+      previewCanvasRef.current?.commitInlineEdit();
+      const recolored = applyBrandKitToBlocks(blocksRef.current, saved);
+      blocksRef.current = recolored;
+      setBlocks(recolored);
+      pushToHistory(recolored);
+      showToast('Kit da marca salvo e aplicado. Use Desfazer (Ctrl+Z) se quiser voltar.');
+    } else {
+      showToast('Kit da marca salvo. Os próximos blocos usarão estas cores.');
+    }
+    setIsBrandKitOpen(false);
+  };
+
+  const handleAddBlock = (type: BlockType, insertAfterIndex?: number) => {
+    const newBlock = createDefaultBlock(type, `block-${Date.now()}`, brandKit);
+    insertBlock(newBlock, insertAfterIndex);
     showToast(`Bloco adicionado ao e-mail!`);
   };
 
@@ -733,6 +705,7 @@ export const GeradorProScreen: React.FC<GeradorProScreenProps> = ({
           'buttonUrl',
           'couponCode',
           'couponDiscount',
+          'columns',
         ]);
         const shouldCoalesce =
           options?.coalesce ?? Object.keys(safeProps).some((key) => coalescibleFields.has(key));
@@ -754,12 +727,20 @@ export const GeradorProScreen: React.FC<GeradorProScreenProps> = ({
 
   const handleImportHtmlContent = (rawHtml: string, parsedBlocks: EmailBlock[]) => {
     const safeHtml = sanitizeEmailHtml(rawHtml);
-    setEmailData((prev) => ({
-      ...prev,
-      customCodeHtml: safeHtml,
-      contentSource: 'blocks',
-    }));
-    const parsed = parsedBlocks?.length ? parsedBlocks : parseHtmlToBlocks(safeHtml);
+    const meta = extractEmailMeta(rawHtml);
+    setEmailData((prev) => {
+      const hasSubject = Boolean(prev.subject?.trim()) && prev.subject !== 'E-mail sem assunto';
+      return {
+        ...prev,
+        customCodeHtml: safeHtml,
+        contentSource: 'blocks',
+        // The imported e-mail replaces the content, so its inbox texts come along
+        // (the subject only when the user hasn't written one yet).
+        preheader: meta.preheader ?? prev.preheader,
+        subject: hasSubject ? prev.subject : meta.subject || prev.subject,
+      };
+    });
+    const parsed = parsedBlocks?.length ? parsedBlocks : parseHtmlToBlocks(rawHtml);
     if (parsed && parsed.length > 0) {
       setBlocks(parsed);
       setSelectedBlockId(parsed[0].id);
@@ -767,70 +748,73 @@ export const GeradorProScreen: React.FC<GeradorProScreenProps> = ({
     }
   };
 
-  // Image Upload handler with Firebase & Normalization
-  const handleImageBlockUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  /**
+   * Optimizes (resize + compress) and uploads an image file, returning its public
+   * HTTPS URL, or null when it failed (the user is told why).
+   */
+  const uploadImageFile = useCallback(async (file: File): Promise<string | null> => {
     if (!file.type.startsWith('image/')) {
-      showToast('Por favor, selecione um arquivo de imagem válido (PNG, JPG, WEBP, GIF, SVG).');
-      return;
+      showToast('Por favor, selecione um arquivo de imagem válido (PNG, JPG, WEBP ou GIF).', 'error');
+      return null;
     }
-
-    const sizeCheck = checkImageSize(file, 5);
+    // Large photos are accepted because they are compressed before the upload limit applies.
+    const sizeCheck = checkImageSize(file, 15);
     if (!sizeCheck.valid) {
-      showToast(`⚠️ ${sizeCheck.message}`);
-      e.target.value = '';
-      return;
+      showToast(sizeCheck.message || 'Imagem inválida.', 'error');
+      return null;
     }
-
-    setIsNormalizing(true);
-    showToast('Otimizando e enviando para Firebase Storage (/emails/)...');
+    showToast('Otimizando e enviando a imagem…', 'info');
     try {
-      const normalizedDataUrl = await normalizeImage(file, 1200);
-      const uploadRes = await uploadImage(normalizedDataUrl, file.name);
-
-      if (uploadRes.isPublicUrl) {
-        updateSelectedBlock({ imageUrl: uploadRes.url });
-        if (uploadRes.isFirebase) {
-          showToast('🔥 Imagem enviada para Firebase Storage (/emails/)!');
-        } else {
-          showToast('✨ Imagem hospedada com URL pública HTTPS!');
-        }
-      } else {
-        updateSelectedBlock({ imageUrl: uploadRes.url });
-        showToast('⚠️ Salvo localmente.');
-      }
+      const optimized = await normalizeImageDetailed(file, 1200);
+      const uploadRes = await uploadImage(optimized.dataUrl, file.name);
+      const saved = optimized.originalBytes - optimized.finalBytes;
+      showToast(saved > 10 * 1024
+        ? `Imagem otimizada (${formatBytes(optimized.originalBytes)} → ${formatBytes(optimized.finalBytes)}) e enviada!`
+        : 'Imagem enviada!');
+      return uploadRes.url;
     } catch (err: unknown) {
       console.error('Erro no processamento da imagem:', err);
       showToast(err instanceof Error ? err.message : 'Não foi possível carregar a imagem selecionada.', 'error');
+      return null;
+    }
+  }, [showToast]);
+
+  // Image Upload handler with Firebase & Normalization
+  const handleImageBlockUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const targetBlockId = selectedBlockId;
+    setIsNormalizing(true);
+    try {
+      const url = await uploadImageFile(file);
+      if (url && targetBlockId) updateBlock(targetBlockId, { imageUrl: url });
     } finally {
       setIsNormalizing(false);
-      e.target.value = '';
     }
   };
 
   const handleNormalizeExistingImage = async () => {
     const selected = blocks.find((b) => b.id === selectedBlockId);
     if (!selected || !selected.imageUrl) {
-      showToast('Insira ou envie uma imagem primeiro para normalizar.');
+      showToast('Insira ou envie uma imagem primeiro para otimizar.');
       return;
     }
 
     setIsNormalizing(true);
-    showToast('Ajustando dimensões para clientes de e-mail...');
+    showToast('Otimizando a imagem para e-mail…', 'info');
 
     try {
-      const normalized = await normalizeImage(selected.imageUrl, 1200);
-      const res = await uploadImage(normalized, 'email_banner_normalized');
-      updateSelectedBlock({ imageUrl: res.url });
-      if (res.isFirebase) {
-        showToast('🔥 Imagem ajustada e enviada para o Firebase Storage (/emails/)!');
-      } else {
-        showToast('✨ Imagem ajustada e hospedada com URL pública!');
+      const optimized = await normalizeImageDetailed(selected.imageUrl, 1200);
+      if (optimized.format === 'original') {
+        showToast('Não foi possível otimizar esta imagem (o site de origem não permite). Envie o arquivo pelo botão "Trocar imagem".', 'error');
+        return;
       }
-    } catch (err) {
-      showToast('Não foi possível ajustar a imagem.');
+      const res = await uploadImage(optimized.dataUrl, 'email_banner_otimizada');
+      updateBlock(selected.id, { imageUrl: res.url });
+      showToast(`Imagem otimizada (${optimized.width}×${optimized.height}px, ${formatBytes(optimized.finalBytes)}) e enviada!`);
+    } catch {
+      showToast('Não foi possível otimizar a imagem.', 'error');
     } finally {
       setIsNormalizing(false);
     }
@@ -1044,22 +1028,52 @@ export const GeradorProScreen: React.FC<GeradorProScreenProps> = ({
     applyFormattingToSelection('variable', varName);
   };
 
+  /** Inline edits address column cells as "columns.<index>.<field>". */
+  const inlineEditProps = useCallback((blockId: string, field: string, value: string): Partial<EmailBlock> => {
+    const cellMatch = field.match(/^columns\.(\d+)\.(text|buttonLabel)$/);
+    if (!cellMatch) return { [field]: value };
+    const block = blocksRef.current.find((b) => b.id === blockId);
+    const columns = [...(block?.columns || [])];
+    const index = Number(cellMatch[1]);
+    if (!columns[index]) return {};
+    columns[index] = { ...columns[index], [cellMatch[2]]: value };
+    return { columns };
+  }, []);
+
   const handleInlineBlockDraft = useCallback(
     (blockId: string, field: keyof EmailBlock, value: string) => {
-      updateBlock(blockId, { [field]: value }, { coalesce: true });
+      updateBlock(blockId, inlineEditProps(blockId, String(field), value), { coalesce: true });
     },
-    [updateBlock]
+    [updateBlock, inlineEditProps]
   );
 
   const handleInlineBlockEdit = useCallback(
     (blockId: string, field: keyof EmailBlock, value: string) => {
       setSelectedBlockId(blockId);
-      updateBlock(blockId, { [field]: value }, { coalesce: true });
+      updateBlock(blockId, inlineEditProps(blockId, String(field), value), { coalesce: true });
     },
-    [updateBlock]
+    [updateBlock, inlineEditProps]
   );
 
   const selectedBlock = blocks.find((b) => b.id === selectedBlockId) || null;
+
+  // Pre-export review and text version, computed only while the export window is open.
+  const checklistIssues = useMemo(
+    () => (isExportModalOpen ? runEmailChecklist(blocks, emailData, transportHtml) : []),
+    [isExportModalOpen, blocks, emailData, transportHtml],
+  );
+  const plainTextVersion = useMemo(() => (isExportModalOpen ? compilePlainText(blocks) : ''), [isExportModalOpen, blocks]);
+
+  const handleFixIssue = (issue: ChecklistIssue) => {
+    setIsExportModalOpen(false);
+    if (issue.blockId && blocks.some((b) => b.id === issue.blockId)) {
+      setSelectedBlockId(issue.blockId);
+      showToast('Bloco selecionado: corrija no painel da direita.', 'info');
+    } else if (issue.target === 'settings') {
+      setSelectedBlockId(null);
+      showToast('Edite o assunto e o texto de pré-visualização no painel da direita.', 'info');
+    }
+  };
 
   if (!documentId || draftLoadedFor !== documentId) {
     return (
@@ -1097,6 +1111,7 @@ export const GeradorProScreen: React.FC<GeradorProScreenProps> = ({
         onOpenTemplates={() => { void openTemplateLibrary(); }}
         saveStatus={saveStatus}
         onSignOut={handleSignOutFromEditor}
+        onOpenBrandKit={() => setIsBrandKitOpen(true)}
       />
 
       {/* Main SaaS Workspace with 3 Distinct Panels */}
@@ -1109,6 +1124,11 @@ export const GeradorProScreen: React.FC<GeradorProScreenProps> = ({
             setSelectedBlockId={setSelectedBlockId}
             onAddBlock={handleAddBlock}
             onReorder={handleReorder}
+            savedBlocks={savedBlocks}
+            savedBlocksError={savedBlocksError}
+            onInsertSavedBlock={handleInsertSavedBlock}
+            onDeleteSavedBlock={(saved) => { void handleDeleteSavedBlock(saved); }}
+            onOpenAddBlock={refreshSavedBlocks}
           />
         </aside>
 
@@ -1175,6 +1195,9 @@ export const GeradorProScreen: React.FC<GeradorProScreenProps> = ({
             isNormalizing={isNormalizing}
             emailData={emailData}
             setEmailData={setEmailData}
+            onOpenBrandKit={() => setIsBrandKitOpen(true)}
+            onSaveBlockAsReusable={(block) => setBlockToSave(block)}
+            onUploadImageFile={uploadImageFile}
           />
         </aside>
       </div>
@@ -1186,6 +1209,31 @@ export const GeradorProScreen: React.FC<GeradorProScreenProps> = ({
           handleAddBlock(type);
           setIsMobileBlockSelectorOpen(false);
         }}
+        savedBlocks={savedBlocks}
+        savedBlocksError={savedBlocksError}
+        onInsertSavedBlock={handleInsertSavedBlock}
+        onDeleteSavedBlock={(saved) => { void handleDeleteSavedBlock(saved); }}
+      />
+
+      <BrandKitModal
+        isOpen={isBrandKitOpen}
+        kit={brandKit}
+        isLoading={isBrandKitLoading}
+        loadError={brandKitError}
+        onClose={() => setIsBrandKitOpen(false)}
+        onSave={handleSaveBrandKit}
+        onUploadImage={uploadImageFile}
+      />
+
+      <SaveBlockModal
+        isOpen={blockToSave !== null}
+        defaultName={blockToSave ? `${({
+          header: 'Cabeçalho', header_text: 'Cabeçalho', header_image: 'Imagem do cabeçalho', title: 'Título', subtitle: 'Subtítulo',
+          text: 'Texto', button: 'Botão', image: 'Imagem', coupon: 'Cupom', divider: 'Divisor', social: 'Redes sociais',
+          footer: 'Rodapé', columns: 'Colunas',
+        } as Record<BlockType, string>)[blockToSave.type]} salvo` : ''}
+        onClose={() => setBlockToSave(null)}
+        onSave={handleSaveReusableBlock}
       />
 
       {/* Visualização em janela (antes era uma tela separada) */}
@@ -1201,7 +1249,10 @@ export const GeradorProScreen: React.FC<GeradorProScreenProps> = ({
         isOpen={isExportModalOpen}
         onClose={() => setIsExportModalOpen(false)}
         compiledHtml={transportHtml}
+        plainText={plainTextVersion}
         subject={emailData.subject || ''}
+        issues={checklistIssues}
+        onFixIssue={handleFixIssue}
         onShowToast={showToast}
       />
 

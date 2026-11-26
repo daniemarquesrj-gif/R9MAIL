@@ -14,7 +14,18 @@ export type BlockType =
   | 'coupon'
   | 'divider'
   | 'social'
-  | 'footer';
+  | 'footer'
+  | 'columns';
+
+/** One cell of a "columns" block: an optional image, text and button, side by side with the others. */
+export interface ColumnCell {
+  imageUrl?: string;
+  imageAlt?: string;
+  imageLink?: string;
+  text?: string;
+  buttonLabel?: string;
+  buttonUrl?: string;
+}
 
 export interface EmailBlock {
   id: string;
@@ -84,6 +95,9 @@ export interface EmailBlock {
   footerText?: string;
   footerBgColor?: string;
   footerTextColor?: string;
+
+  // Columns (2 or 3 cells side by side; stacked on mobile)
+  columns?: ColumnCell[];
 }
 
 export interface EmailTemplate {
@@ -107,6 +121,8 @@ export type ContentSource = 'blocks' | 'html';
 export interface EmailData {
   documentId?: string;
   subject?: string;
+  /** Texto exibido ao lado do assunto na caixa de entrada (preheader). */
+  preheader?: string;
   contentSource?: ContentSource;
   headerTitle: string;
   greeting: string;

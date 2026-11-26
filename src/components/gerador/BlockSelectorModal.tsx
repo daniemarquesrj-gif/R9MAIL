@@ -13,13 +13,21 @@ import {
   ShieldCheck,
   X,
   Sparkles,
+  Columns3,
+  Bookmark,
+  Trash2,
 } from 'lucide-react';
+import type { SavedBlock } from '../../utils/personalLibraryStore';
 
 interface BlockSelectorModalProps {
   isOpen: boolean;
   onClose: () => void;
   onAddBlock: (type: BlockType, insertAfterIndex?: number) => void;
   insertAfterIndex?: number;
+  savedBlocks?: SavedBlock[];
+  savedBlocksError?: string | null;
+  onInsertSavedBlock?: (saved: SavedBlock) => void;
+  onDeleteSavedBlock?: (saved: SavedBlock) => void;
 }
 
 interface BlockOption {
@@ -69,6 +77,13 @@ const BLOCK_OPTIONS: BlockOption[] = [
     icon: <ImageIcon className="w-4 h-4 text-emerald-600" />,
     category: 'content',
   },
+  {
+    type: 'columns',
+    name: 'Colunas',
+    description: '2 ou 3 itens lado a lado (produtos, cursos)',
+    icon: <Columns3 className="w-4 h-4 text-teal-600" />,
+    category: 'content',
+  },
 
   // Actions & Conversion
   {
@@ -115,6 +130,10 @@ export const BlockSelectorModal: React.FC<BlockSelectorModalProps> = ({
   onClose,
   onAddBlock,
   insertAfterIndex,
+  savedBlocks = [],
+  savedBlocksError = null,
+  onInsertSavedBlock,
+  onDeleteSavedBlock,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -176,12 +195,60 @@ export const BlockSelectorModal: React.FC<BlockSelectorModalProps> = ({
 
         {/* Scrollable Block Choices */}
         <div className="flex-grow overflow-y-auto p-3 space-y-3.5 divide-y divide-slate-100">
+          {onInsertSavedBlock && (
+            <div>
+              <span className="text-[10px] font-black uppercase text-indigo-700/80 tracking-wider px-1 block mb-1.5">
+                Meus blocos
+              </span>
+              {savedBlocksError ? (
+                <p className="px-1 text-[11px] text-amber-700">{savedBlocksError}</p>
+              ) : savedBlocks.length === 0 ? (
+                <p className="px-1 text-[11px] text-slate-400">
+                  Nenhum bloco salvo ainda. Selecione um bloco do e-mail e use o ícone de marcador no painel da direita.
+                </p>
+              ) : (
+                <div className="space-y-1">
+                  {savedBlocks.map((saved) => (
+                    <div key={saved.id} className="group flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onInsertSavedBlock(saved);
+                          onClose();
+                        }}
+                        className="flex-grow min-w-0 text-left p-2 rounded-xl hover:bg-indigo-50/80 border border-transparent hover:border-indigo-300 flex items-center gap-2.5 transition-all cursor-pointer"
+                      >
+                        <div className="w-8 h-8 rounded-lg bg-indigo-50 flex items-center justify-center shrink-0">
+                          <Bookmark className="w-4 h-4 text-indigo-600" />
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="text-xs font-bold text-slate-800 truncate">{saved.name}</h4>
+                          <p className="text-[11px] text-slate-400 truncate">{BLOCK_OPTIONS.find((o) => o.type === saved.block.type)?.name || 'Bloco'}</p>
+                        </div>
+                      </button>
+                      {onDeleteSavedBlock && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteSavedBlock(saved)}
+                          className="p-1.5 rounded-lg text-slate-300 hover:text-rose-600 hover:bg-rose-50 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                          title={`Excluir "${saved.name}" de Meus blocos`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {categories.map((cat, catIdx) => {
             const items = BLOCK_OPTIONS.filter((b) => b.category === cat.id);
             if (items.length === 0) return null;
 
             return (
-              <div key={cat.id} className={catIdx > 0 ? 'pt-3' : ''}>
+              <div key={cat.id} className={catIdx > 0 || onInsertSavedBlock ? 'pt-3' : ''}>
                 <span className="text-[10px] font-black uppercase text-indigo-700/80 tracking-wider px-1 block mb-1.5">
                   {cat.label}
                 </span>

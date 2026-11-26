@@ -2,7 +2,7 @@ import type { EmailBlock } from '../types';
 
 export const DEFAULT_BLOCKS: EmailBlock[] = [
   { id: 'block-1', type: 'header_text', headerTitle: 'ESTÁCIO\nSUA MATRÍCULA\nCOMEÇA AQUI!', headerSubtitle: 'Condições especiais para estudar na Estácio R9 – Taquara', headerBgColor: '#003bb3', headerTextColor: '#ffffff', headerSubtitleColor: '#ffffff', alignment: 'center', fontSizePx: 28, headerSubtitleSizePx: 16, isBold: true },
-  { id: 'block-2', type: 'title', text: 'Novidades Exclusivas para {{empresa}}', fontSizePx: 28, textColor: '#1e1b4b', alignment: 'left', isBold: true, fontFamily: 'Helvetica, Arial, sans-serif' },
+  { id: 'block-2', type: 'title', text: 'Novidades exclusivas para você', fontSizePx: 28, textColor: '#1e1b4b', alignment: 'left', isBold: true, fontFamily: 'Helvetica, Arial, sans-serif' },
   { id: 'block-3', type: 'subtitle', text: 'Olá {{nome}}, temos uma atualização especial para você!', fontSizePx: 18, textColor: '#475569', alignment: 'left', isItalic: false, fontFamily: 'Helvetica, Arial, sans-serif' },
   { id: 'block-4', type: 'text', text: 'Estamos muito felizes em apresentar as novas funcionalidades desenvolvidas sob medida para impulsionar os resultados de sua equipe.\n\nCom a nossa nova plataforma, você terá controle total sobre suas entregas, relatórios automatizados e integração simplificada em tempo real.', fontSizePx: 15, textColor: '#334155', alignment: 'left', lineHeight: '1.6', fontFamily: 'Helvetica, Arial, sans-serif' },
   { id: 'block-5', type: 'button', buttonLabel: 'Conhecer Plataforma Agora', buttonUrl: 'https://exemplo.com/plataforma', buttonBgColor: '#4f46e5', buttonTextColor: '#ffffff', buttonWidth: 'auto', alignment: 'center', fontSizePx: 16, isBold: true },

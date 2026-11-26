@@ -91,9 +91,9 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
   const debounceTimerRef = useRef<number | null>(null);
 
   const readInlineEditValue = (element: HTMLElement, field: keyof EmailBlock): string => {
-    return field === 'text' || field === 'headerTitle' || field === 'headerSubtitle' || field === 'footerText' || field === 'buttonLabel'
-      ? element.innerHTML
-      : element.innerText || element.textContent || '';
+    const isRich = field === 'text' || field === 'headerTitle' || field === 'headerSubtitle' || field === 'footerText' || field === 'buttonLabel'
+      || /^columns\.\d+\.(text|buttonLabel)$/.test(String(field));
+    return isRich ? element.innerHTML : element.innerText || element.textContent || '';
   };
 
   const commitCurrentInlineEdit = useCallback(() => {
@@ -257,7 +257,9 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
             commitCurrentInlineEdit();
           }
 
-          // No editor, links de botões não devem navegar para fora da aplicação.
+          // No editor, nenhum link deve navegar: a pré-visualização trocaria de página.
+          if (target?.closest('a[href]')) e.preventDefault();
+
           const buttonLink = target?.closest('a[data-inline-edit="buttonLabel"], a.btn, a.btn-full, a.btn-auto') as HTMLAnchorElement | null;
           if (buttonLink) {
             e.preventDefault();
@@ -432,7 +434,7 @@ export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>
             const target = e.target as HTMLElement | null;
             const editable = target?.closest?.('[data-inline-edit]') as HTMLElement | null;
             const field = editable?.getAttribute('data-inline-edit');
-            if (field && field !== 'text' && field !== 'footerText') {
+            if (field && field !== 'text' && field !== 'footerText' && !/^columns\.\d+\.text$/.test(field)) {
               e.preventDefault();
               commitCurrentInlineEdit();
             }

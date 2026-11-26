@@ -14,7 +14,9 @@ import {
   Share2,
   PanelBottom,
   GripVertical,
+  Columns3,
 } from 'lucide-react';
+import type { SavedBlock } from '../../utils/personalLibraryStore';
 
 interface BlocksSidebarProps {
   blocks: EmailBlock[];
@@ -22,6 +24,11 @@ interface BlocksSidebarProps {
   setSelectedBlockId: (id: string) => void;
   onAddBlock: (type: BlockType, insertAfterIndex?: number) => void;
   onReorder: (fromIndex: number, toIndex: number) => void;
+  savedBlocks?: SavedBlock[];
+  savedBlocksError?: string | null;
+  onInsertSavedBlock?: (saved: SavedBlock) => void;
+  onDeleteSavedBlock?: (saved: SavedBlock) => void;
+  onOpenAddBlock?: () => void;
 }
 
 interface BlockDefinition {
@@ -75,6 +82,14 @@ const AVAILABLE_BLOCKS: BlockDefinition[] = [
     badgeColor: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   },
   {
+    type: 'columns',
+    name: 'Colunas',
+    description: 'Itens lado a lado',
+    category: 'media',
+    icon: <Columns3 className="w-4 h-4 text-teal-600" />,
+    badgeColor: 'bg-teal-50 text-teal-700 border-teal-200',
+  },
+  {
     type: 'button',
     name: 'Botão CTA',
     description: 'Botão de clique para ação e links externos',
@@ -122,8 +137,17 @@ export const BlocksSidebar: React.FC<BlocksSidebarProps> = ({
   setSelectedBlockId,
   onAddBlock,
   onReorder,
+  savedBlocks,
+  savedBlocksError,
+  onInsertSavedBlock,
+  onDeleteSavedBlock,
+  onOpenAddBlock,
 }) => {
-  const [isAddBlockModalOpen, setIsAddBlockModalOpen] = useState(false);
+  const [isAddBlockModalOpen, setIsAddBlockModalOpenState] = useState(false);
+  const setIsAddBlockModalOpen = (open: boolean) => {
+    if (open) onOpenAddBlock?.();
+    setIsAddBlockModalOpenState(open);
+  };
 
   // Drag and drop state for layers list
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
@@ -139,6 +163,10 @@ export const BlocksSidebar: React.FC<BlocksSidebarProps> = ({
           onAddBlock(type);
           setIsAddBlockModalOpen(false);
         }}
+        savedBlocks={savedBlocks}
+        savedBlocksError={savedBlocksError}
+        onInsertSavedBlock={onInsertSavedBlock}
+        onDeleteSavedBlock={onDeleteSavedBlock}
       />
 
       {/* Sidebar title */}

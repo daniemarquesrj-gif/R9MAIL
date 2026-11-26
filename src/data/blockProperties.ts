@@ -1,5 +1,6 @@
 import type { BlockType, EmailBlock } from '../types';
 import { sanitizeUrl } from '../utils/security';
+import { normalizeColumns } from '../utils/blockNormalizer';
 
 export type BlockPropertyKind =
   | 'text'
@@ -121,6 +122,16 @@ export function sanitizeBlockPropertyUpdate(updatedProps: Partial<Omit<EmailBloc
         const min = key === 'imageWidthPx' ? 80 : 1;
         (result as Record<string, unknown>)[key] = Math.max(min, Math.min(max, value));
       }
+      continue;
+    }
+
+    if (key === 'columns') {
+      result.columns = normalizeColumns(rawValue).map((cell) => ({
+        ...cell,
+        imageUrl: cell.imageUrl ? sanitizeUrl(cell.imageUrl, 'src') : cell.imageUrl,
+        imageLink: cell.imageLink ? sanitizeUrl(cell.imageLink, 'href') : cell.imageLink,
+        buttonUrl: cell.buttonUrl ? sanitizeUrl(cell.buttonUrl, 'href') : cell.buttonUrl,
+      }));
       continue;
     }
 

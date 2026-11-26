@@ -1,6 +1,5 @@
 import type { EmailBlock } from '../types';
-import { parseHtmlToBlocks } from './htmlParser';
-import { sanitizeEmailHtml } from './security';
+import { backgroundUrl, parseHtmlToBlocks, prepareImportDocument } from './htmlParser';
 
 export interface HtmlImportAnalysis {
   blocks: EmailBlock[];
@@ -18,6 +17,12 @@ export interface HtmlImportAnalysis {
 const CONTENT_FIELDS: Array<keyof EmailBlock> = [
   'text', 'headerTitle', 'headerSubtitle', 'footerText', 'buttonLabel',
   'couponCode', 'couponDiscount', 'couponTitle', 'couponExpiry', 'imageAlt', 'imageCaption',
+];
+
+const BLOCK_BOUNDARY_SELECTOR = 'address, article, aside, blockquote, br, center, div, footer, h1, h2, h3, h4, h5, h6, header, hr, li, ol, p, section, table, td, th, tr, ul';
+
+const LINK_FIELDS: Array<keyof EmailBlock> = [
+  'buttonUrl', 'imageLink', 'instagramUrl', 'whatsappUrl', 'linkedinUrl', 'facebookUrl', 'websiteUrl',
 ];
 
 function getWords(value: string): string[] {
@@ -76,17 +81,37 @@ function countMatchingOccurrences(source: string[], output: string[]): number {
  * complex layout/styling can still be simplified during block conversion.
  */
 export function analyzeHtmlConversion(html: string): HtmlImportAnalysis {
-  const safeHtml = sanitizeEmailHtml(html);
-  const blocks = parseHtmlToBlocks(safeHtml);
-  const parser = new DOMParser();
-  const sourceDoc = parser.parseFromString(safeHtml, 'text/html');
-  const root = sourceDoc.querySelector('.card') || sourceDoc.body;
+  const blocks = parseHtmlToBlocks(html);
+  // Same cleaned document the parser sees: hidden preheaders and tracking pixels
+  // are intentionally dropped and must not count as lost content.
+  const sourceDoc = prepareImportDocument(html) || new DOMParser().parseFromString('', 'text/html');
+  const root = sourceDoc.body;
 
   root.querySelectorAll('script, style, noscript, template').forEach((node) => node.remove());
+  // textContent glues adjacent blocks ("ofertas</h1><p>Até" → "ofertasAté"); separate them first.
+  root.querySelectorAll(BLOCK_BOUNDARY_SELECTOR).forEach((node) => {
+    node.before(' ');
+    node.after(' ');
+  });
   const sourceWords = getWords(root.textContent || '');
+  // Icons (≤ 40px, e.g. social icons replaced by a social block) are decoration, not content.
+  const isDecorative = (image: Element) => {
+    const w = Number(image.getAttribute('width'));
+    const h = Number(image.getAttribute('height'));
+    return (w > 0 || h > 0) && (!w || w <= 40) && (!h || h <= 40);
+  };
   const sourceImages = Array.from(root.querySelectorAll('img[src]'))
+    .filter((image) => !isDecorative(image))
     .map((image) => image.getAttribute('src')?.trim())
     .filter((src): src is string => Boolean(src));
+  // Background images (hero banners) are content too; a page texture that is not
+  // imported then shows up as a non-recognized image instead of disappearing silently.
+  const backgrounds = new Set<string>();
+  root.querySelectorAll('[style*="url"], [background]').forEach((el) => {
+    const url = backgroundUrl(el, { background: el.getAttribute('style') || '' });
+    if (url) backgrounds.add(url);
+  });
+  sourceImages.push(...backgrounds);
   const sourceLinks = Array.from(root.querySelectorAll('a[href]'))
     .map((anchor) => anchor.getAttribute('href')?.trim())
     .filter((href): href is string => Boolean(href));
@@ -101,9 +126,20 @@ export function analyzeHtmlConversion(html: string): HtmlImportAnalysis {
         appendHtmlValue(sourceDoc, value, outputParts, outputImages, outputLinks);
       }
     });
+    (block.columns || []).forEach((cell) => {
+      [cell.text, cell.buttonLabel, cell.imageAlt].forEach((value) => {
+        if (value?.trim()) appendHtmlValue(sourceDoc, value, outputParts, outputImages, outputLinks);
+      });
+      if (cell.imageUrl?.trim()) outputImages.push(cell.imageUrl.trim());
+      [cell.imageLink, cell.buttonUrl].forEach((value) => {
+        if (value?.trim()) outputLinks.push(value.trim());
+      });
+    });
     if (block.imageUrl?.trim()) outputImages.push(block.imageUrl.trim());
-    if (block.imageLink?.trim()) outputLinks.push(block.imageLink.trim());
-    if (block.buttonUrl?.trim()) outputLinks.push(block.buttonUrl.trim());
+    LINK_FIELDS.forEach((field) => {
+      const value = block[field];
+      if (typeof value === 'string' && value.trim()) outputLinks.push(value.trim());
+    });
   });
 
   const outputWords = outputParts.flatMap(getWords);

@@ -12,6 +12,7 @@ import {
   Save,
   FolderOpen,
   ChevronDown,
+  Paintbrush,
 } from 'lucide-react';
 
 interface EditorTopBarProps {
@@ -31,6 +32,7 @@ interface EditorTopBarProps {
   onOpenTemplates: () => void;
   saveStatus: 'saved' | 'saving' | 'dirty' | 'error';
   onSignOut: () => Promise<void>;
+  onOpenBrandKit?: () => void;
 }
 
 export const EditorTopBar: React.FC<EditorTopBarProps> = ({
@@ -50,6 +52,7 @@ export const EditorTopBar: React.FC<EditorTopBarProps> = ({
   onOpenTemplates,
   saveStatus,
   onSignOut,
+  onOpenBrandKit,
 }) => {
   const [isEditingSubject, setIsEditingSubject] = useState(false);
   const [tempSubject, setTempSubject] = useState(subject);
@@ -232,6 +235,17 @@ export const EditorTopBar: React.FC<EditorTopBarProps> = ({
                   <FolderOpen className="h-4 w-4" />
                   <span><strong className="block text-xs">Abrir biblioteca</strong><span className="block text-[10px] font-normal text-slate-500">Consultar e usar modelos da equipe</span></span>
                 </button>
+                {onOpenBrandKit && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => { setIsTemplatesMenuOpen(false); onOpenBrandKit(); }}
+                    className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                  >
+                    <Paintbrush className="h-4 w-4" />
+                    <span><strong className="block text-xs">Kit da marca</strong><span className="block text-[10px] font-normal text-slate-500">Cores, fonte, logo e redes padrão</span></span>
+                  </button>
+                )}
               </div>
             </>
           )}

@@ -84,6 +84,21 @@ function PreviewBlock({ block }: { block: EmailBlock }) {
       return <div className="px-3 py-2" style={{ backgroundColor }}><div style={{ borderTop: `${Math.max(1, Math.min(3, block.dividerHeight || 1))}px ${block.dividerStyle || 'solid'} ${block.dividerColor || '#e2e8f0'}` }} /></div>;
     case 'social':
       return <div className="flex justify-center gap-2 px-2 py-2 text-[6px] font-semibold text-indigo-600" style={{ backgroundColor }}>{['Instagram', 'WhatsApp', 'LinkedIn', 'Facebook'].filter((name, index) => [block.instagramUrl, block.whatsappUrl, block.linkedinUrl, block.facebookUrl][index]).map((name) => <span key={name}>{name}</span>)}</div>;
+    case 'columns':
+      return (
+        <div className="flex gap-1.5 px-3 py-2" style={{ backgroundColor }}>
+          {(block.columns || []).map((cell, index) => {
+            const src = sanitizeUrl(cell.imageUrl, 'src');
+            return (
+              <div key={index} className="min-w-0 flex-1 text-center">
+                {src ? <img src={src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="mx-auto mb-1 block h-7 w-full rounded object-cover" onError={(event) => { event.currentTarget.style.display = 'none'; }} /> : null}
+                <div className="line-clamp-2 break-words leading-tight" style={{ color: textColor, fontSize: 6.5 }}>{plainText(cell.text)}</div>
+                {cell.buttonLabel && <span className="mt-1 inline-block max-w-full truncate rounded px-1.5 py-0.5 font-bold" style={{ backgroundColor: block.buttonBgColor || '#4f46e5', color: block.buttonTextColor || '#ffffff', fontSize: 6 }}>{plainText(cell.buttonLabel)}</span>}
+              </div>
+            );
+          })}
+        </div>
+      );
     case 'footer':
       return <div className="line-clamp-2 break-words px-3 py-2 text-center leading-tight" style={{ backgroundColor: block.footerBgColor || block.bgColor || '#f8fafc', color: block.footerTextColor || '#64748b', fontSize: 6.5 }}>{plainText(block.footerText || '© Todos os direitos reservados.')}</div>;
     default:

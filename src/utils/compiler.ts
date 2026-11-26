@@ -1,5 +1,6 @@
 import { EmailData, EmailBlock, BlockType } from '../types';
 import { escapeHtml, sanitizeCssValue, sanitizeEmailHtml, sanitizeRichText, sanitizeUrl } from './security';
+import { normalizeBlock } from './blockNormalizer';
 
 /**
  * Helper to get default font size for a block type.
@@ -66,10 +67,22 @@ const safeCss = (value: unknown, fallback = ''): string => sanitizeCssValue(valu
 const safeHref = (value: unknown, fallback = '#'): string => sanitizeUrl(value, 'href') || fallback;
 const safeSrc = (value: unknown, fallback = ''): string => sanitizeUrl(value, 'src') || fallback;
 
-export function generateSingleBlockHtml(block: EmailBlock): string {
-  if (!block || !block.type) return '';
-  const safeBlockId = block.id ? safeAttr(block.id) : '';
-  const blockIdAttr = safeBlockId ? `data-block-id="${safeBlockId}" id="preview-block-${safeBlockId}"` : '';
+export function getBlockRoundTripData(block: EmailBlock): string {
+  return JSON.stringify({
+    ...(block.type === 'header' ? { type: block.type } : {}),
+    fontSize: block.fontSize,
+    couponTitle: block.couponTitle,
+    couponExpiry: block.couponExpiry,
+    dividerHeight: block.dividerHeight,
+  });
+}
+
+export function generateSingleBlockHtml(rawBlock: EmailBlock, includeRoundTripData = false): string {
+  const block = normalizeBlock(rawBlock);
+  if (!block) return '';
+  const safeBlockId = rawBlock.id ? safeAttr(block.id) : '';
+  const roundTripAttr = includeRoundTripData ? ` data-r9-block="${safeAttr(getBlockRoundTripData(block))}"` : '';
+  const blockIdAttr = safeBlockId ? `data-block-id="${safeBlockId}" id="preview-block-${safeBlockId}"${roundTripAttr}` : '';
 
   switch (block.type) {
     case 'header_text':
@@ -238,20 +251,22 @@ export function generateSingleBlockHtml(block: EmailBlock): string {
     }
 
     case 'social': {
-      const insta = sanitizeUrl(block.instagramUrl, 'href');
-      const linkedin = sanitizeUrl(block.linkedinUrl, 'href');
-      const fb = sanitizeUrl(block.facebookUrl, 'href');
-      const web = sanitizeUrl(block.websiteUrl, 'href');
+      const links = [
+        { label: 'Instagram', url: sanitizeUrl(block.instagramUrl, 'href') },
+        { label: 'WhatsApp', url: sanitizeUrl(block.whatsappUrl, 'href') },
+        { label: 'LinkedIn', url: sanitizeUrl(block.linkedinUrl, 'href') },
+        { label: 'Facebook', url: sanitizeUrl(block.facebookUrl, 'href') },
+        { label: 'Website', url: sanitizeUrl(block.websiteUrl, 'href') },
+      ].filter((link) => link.url);
       const bgStyle = block.bgColor ? `background-color: ${safeCss(block.bgColor)};` : '';
+      // inline-block links instead of flexbox: Outlook and several webmail clients ignore flex/gap.
+      const linksHtml = links
+        .map((link) => `<a href="${link.url}" target="_blank" style="display: inline-block; padding: 0 8px; color: #4f46e5; text-decoration: none;">${link.label}</a>`)
+        .join('');
 
       return `
-    <div ${blockIdAttr} class="social-block" style="padding: 16px 28px; text-align: center; font-family: Helvetica, Arial, sans-serif; ${bgStyle}">
-      <div style="display: inline-flex; gap: 16px; align-items: center; font-size: 13px; font-weight: bold;">
-        ${insta ? `<a href="${insta}" style="color: #4f46e5; text-decoration: none;">Instagram</a>` : ''}
-        ${linkedin ? `<a href="${linkedin}" style="color: #4f46e5; text-decoration: none;">LinkedIn</a>` : ''}
-        ${fb ? `<a href="${fb}" style="color: #4f46e5; text-decoration: none;">Facebook</a>` : ''}
-        ${web ? `<a href="${web}" style="color: #4f46e5; text-decoration: none;">Website</a>` : ''}
-      </div>
+    <div ${blockIdAttr} class="social-block" style="padding: 16px 28px; text-align: center; font-family: Helvetica, Arial, sans-serif; font-size: 13px; font-weight: bold; ${bgStyle}">
+      ${linksHtml}
     </div>`;
     }
 
@@ -269,6 +284,45 @@ export function generateSingleBlockHtml(block: EmailBlock): string {
       return `
     <div ${blockIdAttr} style="background-color: ${bg}; padding: 20px 24px; border-top: 1px solid #f1f5f9;">
       <div data-inline-edit="footerText" style="${style}">${formatted}</div>
+    </div>`;
+    }
+
+    case 'columns': {
+      const cells = block.columns || [];
+      const count = Math.max(1, cells.length);
+      const percent = Math.floor(100 / count);
+      // 600px card − 40px block padding − 16px cell padding.
+      const imageWidth = Math.floor(560 / count) - 16;
+      const align = ['left', 'center', 'right'].includes(block.alignment || '') ? block.alignment! : 'center';
+      const imageMargin = align === 'left' ? '0 auto 12px 0' : align === 'right' ? '0 0 12px auto' : '0 auto 12px';
+      const textColor = safeCss(block.textColor || '#334155', '#334155');
+      const size = Number.isFinite(block.fontSizePx) ? Math.max(8, Math.min(72, Number(block.fontSizePx))) : 14;
+      const fontFam = safeCss(block.fontFamily || 'Helvetica, Arial, sans-serif', 'Helvetica, Arial, sans-serif');
+      const lineHeight = safeCss(block.lineHeight || '1.5', '1.5');
+      const btnBg = safeCss(block.buttonBgColor || '#4f46e5', '#4f46e5');
+      const btnColor = safeCss(block.buttonTextColor || '#ffffff', '#ffffff');
+      const bgStyle = block.bgColor ? `background-color: ${safeCss(block.bgColor)};` : '';
+
+      const cellsHtml = cells.map((cell, index) => {
+        const src = safeSrc(cell.imageUrl, '');
+        const alt = safeAttr(cell.imageAlt || '');
+        const link = sanitizeUrl(cell.imageLink, 'href');
+        let image = src
+          ? `<img src="${src}" alt="${alt}" width="${imageWidth}" style="display:block; width:100%; max-width:${imageWidth}px; height:auto; border:0; outline:none; text-decoration:none; margin:${imageMargin}; border-radius:6px;" />`
+          : '';
+        if (image && link) image = `<a href="${link}" target="_blank" style="display:block; text-decoration:none;">${image}</a>`;
+        const text = cell.text
+          ? `<div data-inline-edit="columns.${index}.text" style="color:${textColor}; font-size:${size}px; font-family:${fontFam}; line-height:${lineHeight}; text-align:${align};">${safeRich(String(cell.text).replace(/\n/g, '<br/>'))}</div>`
+          : '';
+        const button = cell.buttonLabel
+          ? `<div style="text-align:${align}; padding-top:12px;"><a data-inline-edit="columns.${index}.buttonLabel" href="${safeHref(cell.buttonUrl, '#')}" target="_blank" class="btn btn-auto" style="display:inline-block; background-color:${btnBg}; color:${btnColor} !important; padding:10px 18px; border-radius:6px; font-size:${Math.max(12, size)}px; font-weight:bold; font-family:${fontFam}; text-decoration:none;">${safeRich(cell.buttonLabel)}</a></div>`
+          : '';
+        return `<td class="r9-col" width="${percent}%" valign="top" style="width:${percent}%; padding:8px; vertical-align:top; text-align:${align};">${image}${text}${button}</td>`;
+      }).join('');
+
+      return `
+    <div ${blockIdAttr} class="r9-columns" style="padding: 16px 20px; ${bgStyle}">
+      <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse;"><tr>${cellsHtml}</tr></table>
     </div>`;
     }
     default:
@@ -293,7 +347,7 @@ export function compileBlocksToHtml(blocks: EmailBlock[]): string {
 </html>`;
   }
 
-  const htmlContent = blocks.map((b) => generateSingleBlockHtml(b)).join('\n');
+  const htmlContent = blocks.map((b) => generateSingleBlockHtml(b, true)).join('\n');
 
   return `<!DOCTYPE html>
 <html>
@@ -331,6 +385,10 @@ export function compileBlocksToHtml(blocks: EmailBlock[]): string {
       body { padding: 8px 4px; }
       .card { border-radius: 6px; }
       .btn-full { width: 100% !important; }
+    }
+    /* Phones only: the desktop preview iframe itself is 600px wide. */
+    @media (max-width: 480px) {
+      .r9-col { display: block !important; width: 100% !important; box-sizing: border-box; }
     }
   </style>
 </head>

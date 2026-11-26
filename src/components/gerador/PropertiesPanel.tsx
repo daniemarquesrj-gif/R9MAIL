@@ -29,7 +29,10 @@ import {
   CheckCircle2,
   ExternalLink,
   ShieldCheck,
+  BookmarkPlus,
+  Paintbrush,
 } from 'lucide-react';
+import { ColumnsEditor } from './ColumnsEditor';
 
 interface PropertiesPanelProps {
   selectedBlock: EmailBlock | null;
@@ -70,7 +73,12 @@ interface PropertiesPanelProps {
   isNormalizing: boolean;
   emailData?: EmailData;
   setEmailData?: React.Dispatch<React.SetStateAction<EmailData>>;
+  onOpenBrandKit?: () => void;
+  onSaveBlockAsReusable?: (block: EmailBlock) => void;
+  onUploadImageFile?: (file: File) => Promise<string | null>;
 }
+
+const PREHEADER_IDEAL_MAX = 110;
 
 const COLOR_PRESETS = [
   '#003bb3', // Estácio Blue
@@ -166,6 +174,9 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   isNormalizing,
   emailData,
   setEmailData,
+  onOpenBrandKit,
+  onSaveBlockAsReusable,
+  onUploadImageFile,
 }) => {
   // Accordion open/close states
   const [openSections, setOpenSections] = useState({
@@ -280,8 +291,61 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 className="w-full text-xs p-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
               />
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                Serve para você encontrar este e-mail depois. O assunto é editado na barra de cima.
+                Serve para você encontrar este e-mail depois.
               </p>
+            </div>
+          )}
+
+          {emailData && setEmailData && (
+            <div className="space-y-1.5 pt-4 border-t border-slate-100">
+              <label className="text-xs font-bold text-slate-700 block" htmlFor="email-subject">Assunto:</label>
+              <input
+                id="email-subject"
+                type="text"
+                value={emailData.subject === 'E-mail sem assunto' ? '' : emailData.subject || ''}
+                onChange={(e) => setEmailData((prev) => ({ ...prev, subject: e.target.value }))}
+                placeholder="Ex: Sua matrícula com 30% de desconto"
+                maxLength={200}
+                className="w-full text-xs p-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
+              />
+              <p className="text-[11px] text-slate-500 leading-relaxed">No celular aparecem só uns 40 caracteres; comece pelo mais importante.</p>
+            </div>
+          )}
+
+          {emailData && setEmailData && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-slate-700" htmlFor="email-preheader">Texto de pré-visualização:</label>
+                <span className={`text-[10px] font-mono ${(emailData.preheader || '').length > PREHEADER_IDEAL_MAX ? 'text-amber-600' : 'text-slate-400'}`}>
+                  {(emailData.preheader || '').length}/{PREHEADER_IDEAL_MAX}
+                </span>
+              </div>
+              <textarea
+                id="email-preheader"
+                value={emailData.preheader || ''}
+                onChange={(e) => setEmailData((prev) => ({ ...prev, preheader: e.target.value.replace(/\n/g, ' ') }))}
+                placeholder="Ex: Só até sexta. Garanta sua vaga com condições especiais."
+                rows={3}
+                maxLength={250}
+                className="w-full text-xs p-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white resize-none"
+              />
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Aparece ao lado do assunto na caixa de entrada e não aparece dentro do e-mail. Complete o assunto em vez de repeti-lo.
+              </p>
+            </div>
+          )}
+
+          {onOpenBrandKit && (
+            <div className="pt-4 border-t border-slate-100 space-y-1.5">
+              <button
+                type="button"
+                onClick={onOpenBrandKit}
+                className="w-full py-2 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold rounded-lg flex items-center justify-center gap-2 text-xs transition-colors cursor-pointer border border-indigo-200"
+              >
+                <Paintbrush className="w-3.5 h-3.5" />
+                <span>Kit da marca</span>
+              </button>
+              <p className="text-[11px] text-slate-500 leading-relaxed">Cores, fonte, logo e redes da empresa usadas nos blocos novos.</p>
             </div>
           )}
         </div>
@@ -303,6 +367,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
       divider: 'Linha Divisória',
       social: 'Redes Sociais',
       footer: 'Rodapé Legal',
+      columns: 'Colunas',
     };
     return titles[type] || type;
   };
@@ -323,6 +388,16 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {onSaveBlockAsReusable && (
+            <button
+              type="button"
+              onClick={() => onSaveBlockAsReusable(selectedBlock)}
+              className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+              title="Salvar em Meus blocos para reutilizar em outros e-mails"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => handleDuplicate(selectedBlock)}
@@ -415,7 +490,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                     value={selectedBlock.text || ''}
                     onChange={(value) => updateSelectedBlock({ text: value })}
                     onSelectionChange={onRichTextSelectionChange}
-                    placeholder="Novidades Exclusivas para {{empresa}}"
+                    placeholder="Novidades exclusivas para você"
                   />
                 </div>
               )}
@@ -533,10 +608,10 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                           onClick={handleNormalizeExistingImage}
                           disabled={isNormalizing}
                           className="py-1.5 px-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold rounded-lg text-xs transition-colors flex items-center gap-1 cursor-pointer"
-                          title="Otimizar tamanho e dimensões para clientes de e-mail"
+                          title="Reduzir o peso e as dimensões da imagem para carregar rápido no e-mail"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{isNormalizing ? 'Otimizando...' : 'Normalizar'}</span>
+                          <span>{isNormalizing ? 'Otimizando...' : 'Otimizar'}</span>
                         </button>
                       </div>
                     </div>
@@ -548,7 +623,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       <Upload className="w-8 h-8 text-slate-400 mx-auto" />
                       <p className="font-bold text-slate-700 text-xs">Fazer upload de imagem</p>
                       <p className="text-[10px] text-slate-400">
-                        PNG, JPG ou WEBP até 5MB (Upload para Firebase / Nuvem)
+                        PNG, JPG, WEBP ou GIF até 15 MB. A imagem é otimizada automaticamente.
                       </p>
                     </div>
                   )}
@@ -764,8 +839,16 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 </div>
               )}
 
+              {selectedBlock.type === 'columns' && (
+                <ColumnsEditor
+                  block={selectedBlock}
+                  onChange={updateSelectedBlock}
+                  onUploadImage={onUploadImageFile || (async () => null)}
+                />
+              )}
+
               {/* Personalizar com dados do contato + link no texto */}
-              {selectedBlock.type !== 'divider' && selectedBlock.type !== 'image' && selectedBlock.type !== 'header_image' && selectedBlock.type !== 'social' && (
+              {selectedBlock.type !== 'divider' && selectedBlock.type !== 'image' && selectedBlock.type !== 'header_image' && selectedBlock.type !== 'social' && selectedBlock.type !== 'columns' && (
                 <div className="pt-3 border-t border-slate-100 space-y-3">
                   <div className="space-y-2">
                     <label className="font-bold text-slate-700 block">Personalizar com dados do contato:</label>
@@ -837,23 +920,13 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                     <div className="flex items-center gap-2">
                       <input
                         type="color"
-                        value={
-                          selectedBlock.headerTextColor ||
-                          selectedBlock.buttonTextColor ||
-                          selectedBlock.footerTextColor ||
-                          selectedBlock.textColor ||
-                          '#1e293b'
-                        }
+                        value={selectedBlock[getTextColorField()] || '#1e293b'}
                         onMouseDown={() => activeEditorRef.current?.saveSelection()}
                         onChange={(e) => applyTextColor(e.target.value)}
                         className="w-6 h-6 rounded cursor-pointer border border-slate-300 p-0"
                       />
                       <span className="font-mono text-[11px] text-slate-500 uppercase">
-                        {selectedBlock.headerTextColor ||
-                          selectedBlock.buttonTextColor ||
-                          selectedBlock.footerTextColor ||
-                          selectedBlock.textColor ||
-                          '#1e293b'}
+                        {selectedBlock[getTextColorField()] || '#1e293b'}
                       </span>
                     </div>
                   </div>
@@ -1015,7 +1088,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               )}
 
               {/* Text Style Toggles (Bold, Italic, Underline, Strikethrough) */}
-              {selectedBlock.type !== 'divider' && selectedBlock.type !== 'image' && (
+              {selectedBlock.type !== 'divider' && selectedBlock.type !== 'image' && selectedBlock.type !== 'columns' && (
                 <div className="space-y-1.5 pt-2 border-t border-slate-100">
                   <label className="font-bold text-slate-700 block">Estilo do Texto:</label>
                   <div className="grid grid-cols-3 gap-1.5">
@@ -1140,7 +1213,6 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               )}
 
               {/* Text Transform (Uppercase, Lowercase, Capitalize) */}
-              {selectedBlock.type !== 'divider' && selectedBlock.type !== 'image' && (
                 <div className="space-y-1.5 pt-2 border-t border-slate-100">
                   <label className="font-bold text-slate-700 block">Transformação de Texto:</label>
                   <div className="grid grid-cols-3 gap-1.5">
@@ -1164,10 +1236,8 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                     ))}
                   </div>
                 </div>
-              )}
 
               {/* Font Family Selection */}
-              {selectedBlock.type !== 'divider' && selectedBlock.type !== 'image' && (
                 <div className="space-y-1.5 pt-2 border-t border-slate-100">
                   <label className="font-bold text-slate-700 block">Fonte Segura para E-mail:</label>
                   <select
@@ -1183,7 +1253,6 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                     ))}
                   </select>
                 </div>
-              )}
 
                     </div>
                   )}

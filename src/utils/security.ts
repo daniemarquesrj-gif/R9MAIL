@@ -39,8 +39,11 @@ export function escapeHtml(value: unknown): string {
 export function sanitizeCssValue(value: unknown, fallback = ''): string {
   const raw = String(value ?? '').trim();
   if (!raw || DANGEROUS_CSS.test(raw)) return fallback;
+  // Values are interpolated into double-quoted style attributes, so a double quote
+  // would close the attribute; single quotes keep font names like 'Segoe UI' valid.
   return raw
-    .replace(/[<>\\{};]/g, '')
+    .replace(/"/g, "'")
+    .replace(/[<>\\{};=`]/g, '')
     .replace(/\bjavascript\s*:/gi, '')
     .replace(/\bvbscript\s*:/gi, '');
 }
@@ -72,8 +75,10 @@ function normalizeTemplateUrl(raw: string): string | null {
 }
 
 export function sanitizeUrl(value: unknown, kind: 'href' | 'src' = 'href'): string {
-  const raw = String(value ?? '').trim();
+  let raw = String(value ?? '').trim();
   if (!raw) return '';
+  // Protocol-relative URLs (//cdn.example.com/img.png) are common in exported e-mails.
+  if (/^\/\/[a-z0-9]/i.test(raw)) raw = `https:${raw}`;
 
   if (kind === 'src') {
     return SAFE_IMAGE_PROTOCOLS.test(raw) ? raw.replace(/[\"'<>]/g, '') : '';
@@ -88,17 +93,53 @@ export function sanitizeUrl(value: unknown, kind: 'href' | 'src' = 'href'): stri
   return SAFE_URL_PROTOCOLS.test(raw) ? raw.replace(/[\"'<>]/g, '') : '';
 }
 
+/** Splits a style attribute on top-level semicolons (ignores those inside quotes or parentheses). */
+function splitDeclarations(value: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote = '';
+  let buffer = '';
+  for (const ch of value) {
+    if (quote) {
+      if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ';' && depth === 0) {
+      parts.push(buffer);
+      buffer = '';
+      continue;
+    }
+    buffer += ch;
+  }
+  parts.push(buffer);
+  return parts.map((part) => part.trim()).filter(Boolean);
+}
+
+const UNSAFE_DECLARATION = /expression\s*\(|behavior\s*:|-moz-binding|@import|javascript\s*:|vbscript\s*:|\\/i;
+
+/** True when every url(...) in the declaration is a plain http(s) address (background images). */
+function hasOnlySafeUrls(declaration: string): boolean {
+  const urls = Array.from(declaration.matchAll(/url\s*\(\s*(['"]?)(.*?)\1\s*\)/gi));
+  const urlCount = (declaration.match(/url\s*\(/gi) || []).length;
+  if (urls.length !== urlCount) return false;
+  return urls.every(([, , target]) => /^(?:https?:)?\/\/[^\s'"()<>]+$/i.test(target.trim()));
+}
+
+/**
+ * Removes only the unsafe declarations of a style attribute. Dropping the whole
+ * attribute (as before) also lost harmless colors next to a background image,
+ * e.g. white text on a dark banner turned into white text on white.
+ */
 function sanitizeStyleAttribute(value: string): string {
-  if (DANGEROUS_CSS.test(value)) return '';
-  return value
-    .replace(/url\s*\(\s*(['"]?)\s*javascript:[^)]*\)/gi, '')
-    .replace(/url\s*\(\s*(['"]?)\s*vbscript:[^)]*\)/gi, '')
-    .replace(/expression\s*\([^)]*\)/gi, '')
-    .replace(/behavior\s*:[^;]+;?/gi, '')
-    .replace(/-moz-binding\s*:[^;]+;?/gi, '')
-    .replace(/@import[^;]+;?/gi, '')
-    .replace(/[<>]/g, '')
-    .trim();
+  return splitDeclarations(value)
+    .filter((declaration) => !UNSAFE_DECLARATION.test(declaration))
+    .filter((declaration) => !/url\s*\(/i.test(declaration) || hasOnlySafeUrls(declaration))
+    .map((declaration) => declaration.replace(/[<>]/g, ''))
+    .join('; ');
 }
 
 function sanitizeStyleElement(styleElement: Element): void {
@@ -150,9 +191,9 @@ function sanitizeElements(elements: Element[], allowedTags: Set<string>, allowSt
         continue;
       }
 
-      if (name === 'src') {
+      if (name === 'src' || name === 'background') {
         const safe = sanitizeUrl(value, 'src');
-        if (safe) element.setAttribute('src', safe);
+        if (safe) element.setAttribute(name, safe);
         else element.removeAttribute(attr.name);
         continue;
       }
@@ -167,11 +208,12 @@ function sanitizeElements(elements: Element[], allowedTags: Set<string>, allowSt
       if (tag === 'meta') {
         const httpEquiv = (element.getAttribute('http-equiv') || '').toLowerCase();
         const metaName = (element.getAttribute('name') || '').toLowerCase();
+        const allowedNames = new Set(['viewport', 'format-detection', 'color-scheme', 'supported-color-schemes']);
         const allowed =
           name === 'charset' ||
-          (name === 'name' && new Set(['viewport', 'format-detection']).has(metaName)) ||
+          (name === 'name' && allowedNames.has(metaName)) ||
           (name === 'http-equiv' && httpEquiv === 'x-ua-compatible') ||
-          (name === 'content' && (metaName === 'viewport' || metaName === 'format-detection' || httpEquiv === 'x-ua-compatible'));
+          (name === 'content' && (allowedNames.has(metaName) || httpEquiv === 'x-ua-compatible'));
         if (!allowed) element.removeAttribute(attr.name);
         continue;
       }
@@ -219,6 +261,37 @@ export function sanitizeEmailHtml(html: unknown): string {
 
   const doc = new DOMParser().parseFromString(source, 'text/html');
   sanitizeDocument(doc, ALLOWED_EMAIL_TAGS, true);
+  return `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`;
+}
+
+const ALLOWED_IMPORT_TAGS = new Set([
+  ...ALLOWED_EMAIL_TAGS,
+  'font', 'center', 'header', 'footer', 'section', 'article', 'main', 'nav', 'aside',
+  'figure', 'figcaption', 'caption', 'mark', 'del', 'ins', 'label', 'address', 'pre', 'code',
+]);
+
+/**
+ * Sanitizes third-party HTML before block conversion. Same safety rules as
+ * sanitizeEmailHtml, but keeps presentational tags (font, header, footer…) the
+ * parser relies on and keeps <button> text as a marked span.
+ */
+export function sanitizeImportHtml(html: unknown): string {
+  const source = String(html ?? '');
+  if (!source) return '';
+  if (typeof DOMParser === 'undefined') return escapeHtml(source);
+
+  const doc = new DOMParser().parseFromString(source, 'text/html');
+  doc.querySelectorAll('button').forEach((button) => {
+    const span = doc.createElement('span');
+    const style = button.getAttribute('style');
+    const className = button.getAttribute('class');
+    if (style) span.setAttribute('style', style);
+    if (className) span.setAttribute('class', className);
+    span.setAttribute('data-r9-button', '1');
+    while (button.firstChild) span.appendChild(button.firstChild);
+    button.replaceWith(span);
+  });
+  sanitizeDocument(doc, ALLOWED_IMPORT_TAGS, true);
   return `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`;
 }
 

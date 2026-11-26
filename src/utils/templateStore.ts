@@ -1,5 +1,6 @@
 import type { EmailBlock, EmailData } from '../types';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { normalizeBlocks } from './blockNormalizer';
 
 const MAX_VERSIONS = 20;
 
@@ -98,7 +99,7 @@ function mapVersion(row: DbRow): TemplateVersion {
     createdAt: String(row.created_at),
     name: String(row.name || 'Modelo sem nome'),
     subject: String(row.subject || 'E-mail sem assunto'),
-    blocks: Array.isArray(row.blocks) ? row.blocks as EmailBlock[] : [],
+    blocks: normalizeBlocks(row.blocks),
     emailData: (row.email_data || {}) as EmailData,
   };
 }
@@ -114,7 +115,7 @@ function mapTemplate(row: DbRow, versionRows: DbRow[] = []): TemplateDocument {
     name: String(row.name || 'Meu template'),
     subject: String(row.subject || 'E-mail sem assunto'),
     description: String(row.description || ''),
-    blocks: Array.isArray(row.blocks) ? row.blocks as EmailBlock[] : [],
+    blocks: normalizeBlocks(row.blocks),
     emailData: (row.email_data || {}) as EmailData,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -194,7 +195,7 @@ export async function saveTemplateDocument(input: SaveTemplateInput): Promise<Te
     name: normalizedName,
     subject: normalizedSubject,
     description: normalizedDescription,
-    blocks: input.blocks,
+    blocks: normalizeBlocks(input.blocks),
     email_data: { ...templateEmailData, contentSource: 'blocks' },
     is_public: true,
     updated_by: user.id,
@@ -282,15 +283,16 @@ export async function saveDraft(
 ): Promise<void> {
   if (!isUuid(documentId)) throw new Error('O identificador do rascunho não é válido.');
   const client = getClient();
-  const user = await getCurrentUser();
-  const queueKey = `${user.id}:${documentId}`;
+  // Enqueue synchronously, before any await, so writes reach the database in call order.
+  const queueKey = documentId;
   const previousWrite = draftWriteQueues.get(queueKey) || Promise.resolve();
   const nextWrite = previousWrite.catch(() => undefined).then(async () => {
+    const user = await getCurrentUser();
     const { error } = await client.from('mailer_drafts').upsert({
       user_id: user.id,
       document_id: documentId,
       source_template_id: sourceTemplateId,
-      blocks,
+      blocks: normalizeBlocks(blocks),
       email_data: { ...emailData, documentId, contentSource: 'blocks' },
       saved_at: new Date().toISOString(),
     }, { onConflict: 'user_id,document_id' });
@@ -320,7 +322,7 @@ export async function loadLatestDraft(): Promise<DraftSnapshot | null> {
     savedAt: String(data.saved_at),
     documentId: String(data.document_id),
     sourceTemplateId: data.source_template_id ? String(data.source_template_id) : null,
-    blocks: Array.isArray(data.blocks) ? data.blocks as EmailBlock[] : [],
+    blocks: normalizeBlocks(data.blocks),
     emailData: (data.email_data || {}) as EmailData,
   };
 }
@@ -342,7 +344,7 @@ export async function loadDraft(documentId?: string): Promise<DraftSnapshot | nu
     savedAt: String(data.saved_at),
     documentId: String(data.document_id),
     sourceTemplateId: data.source_template_id ? String(data.source_template_id) : null,
-    blocks: Array.isArray(data.blocks) ? data.blocks as EmailBlock[] : [],
+    blocks: normalizeBlocks(data.blocks),
     emailData: (data.email_data || {}) as EmailData,
   };
 }
