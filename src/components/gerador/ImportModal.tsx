@@ -229,6 +229,12 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                   ? 'Não foi detectado texto suficiente para calcular o aproveitamento textual.'
                   : `Aproveitamento textual estimado: ${analysis.textCoveragePercent}% (${analysis.retainedWordCount} de ${analysis.sourceWordCount} palavras identificadas).`}
               </p>
+              {analysis.missingWords.length > 0 && (
+                <p className="leading-relaxed">
+                  Palavras sem correspondência nos blocos: {analysis.missingWords.slice(0, 8).join(', ')}
+                  {analysis.missingWords.length > 8 ? ` e mais ${analysis.missingWords.length - 8}` : ''}.
+                </p>
+              )}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 <div className="rounded-lg bg-white/70 px-2.5 py-2"><strong className="block text-sm">{analysis.blockCount}</strong><span className="text-[10px]">blocos gerados</span></div>
                 <div className="rounded-lg bg-white/70 px-2.5 py-2"><strong className="block text-sm">{analysis.retainedImageCount}/{analysis.sourceImageCount}</strong><span className="text-[10px]">imagens reconhecidas</span></div>

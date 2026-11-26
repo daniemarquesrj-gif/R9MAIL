@@ -6,6 +6,7 @@ export interface HtmlImportAnalysis {
   blockCount: number;
   sourceWordCount: number;
   retainedWordCount: number;
+  missingWords: string[];
   textCoveragePercent: number | null;
   sourceImageCount: number;
   retainedImageCount: number;
@@ -29,18 +30,16 @@ function getWords(value: string): string[] {
   return value.toLocaleLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) || [];
 }
 
-function countRetainedWords(sourceWords: string[], outputWords: string[]): number {
+function findMissingWords(sourceWords: string[], outputWords: string[]): string[] {
   const available = new Map<string, number>();
-  sourceWords.forEach((word) => available.set(word, (available.get(word) || 0) + 1));
-  let retained = 0;
-  outputWords.forEach((word) => {
+  outputWords.forEach((word) => available.set(word, (available.get(word) || 0) + 1));
+  const missing: string[] = [];
+  sourceWords.forEach((word) => {
     const remaining = available.get(word) || 0;
-    if (remaining > 0) {
-      retained += 1;
-      available.set(word, remaining - 1);
-    }
+    if (remaining > 0) available.set(word, remaining - 1);
+    else missing.push(word);
   });
-  return retained;
+  return missing;
 }
 
 function appendHtmlValue(doc: Document, value: string, outputParts: string[], outputImages: string[], outputLinks: string[]) {
@@ -143,7 +142,8 @@ export function analyzeHtmlConversion(html: string): HtmlImportAnalysis {
   });
 
   const outputWords = outputParts.flatMap(getWords);
-  const retainedWordCount = countRetainedWords(sourceWords, outputWords);
+  const missingWords = findMissingWords(sourceWords, outputWords);
+  const retainedWordCount = sourceWords.length - missingWords.length;
   const textCoveragePercent = sourceWords.length
     ? Math.max(0, Math.min(100, Math.round((retainedWordCount / sourceWords.length) * 100)))
     : null;
@@ -159,6 +159,7 @@ export function analyzeHtmlConversion(html: string): HtmlImportAnalysis {
     blockCount: blocks.length,
     sourceWordCount: sourceWords.length,
     retainedWordCount,
+    missingWords,
     textCoveragePercent,
     sourceImageCount: sourceImages.length,
     retainedImageCount,
