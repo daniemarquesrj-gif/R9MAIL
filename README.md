@@ -8,7 +8,7 @@ Aplicação para criar, importar, editar, organizar e exportar e-mails usando bl
 - **Biblioteca de modelos:** catálogo compartilhado de modelos públicos, com cópia independente para uso e permissões de edição por proprietário/administrador.
 
 ## Persistência online
-- O **rascunho atual** é salvo automaticamente no Supabase após uma breve pausa na edição. Os rascunhos são privados para cada usuário autenticado.
+- O **rascunho atual** é salvo automaticamente no Supabase após uma breve pausa na edição. Cada aba do editor tem um rascunho separado, privado para a conta autenticada, para que edições simultâneas não se sobrescrevam. Ao abrir uma nova sessão, ela começa como uma cópia do rascunho mais recente da conta; ao recarregar a mesma aba, continua no rascunho daquela sessão.
 - **Salvar template** publica o modelo na biblioteca compartilhada ou atualiza o modelo existente se o usuário for seu dono ou administrador.
 - **Usar modelo** cria uma cópia independente; não altera o original.
 - O histórico é registrado no banco quando um modelo é publicado ou seu conteúdo/metadados são alterados.

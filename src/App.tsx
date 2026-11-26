@@ -15,6 +15,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { ResetPasswordScreen } from './components/auth/ResetPasswordScreen';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
+import { clearSessionDraftId } from './utils/templateStore';
 
 function getLocalDateKey() {
   const now = new Date();
@@ -22,6 +23,23 @@ function getLocalDateKey() {
   const month = String(now.getMonth() + 1).padStart(2, '0');
   const day = String(now.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+function createInitialEmailData(): EmailData {
+  const template = DEFAULT_TEMPLATES[0];
+  return {
+    headerTitle: template.headerTitle,
+    greeting: template.greeting,
+    buttonText: template.buttonText,
+    buttonUrl: template.buttonUrl,
+    bodyText: template.bodyText,
+    footerText: template.footerText,
+    primaryColor: template.primaryColor,
+    activeTemplateId: template.id,
+    subject: template.headerTitle,
+    contentSource: 'html',
+    customCodeHtml: template.customCodeHtml,
+  };
 }
 
 export default function App() {
@@ -99,21 +117,7 @@ export default function App() {
   const [homeLibraryTemplate, setHomeLibraryTemplate] = useState<TemplateDocument | null>(null);
   const [homeLibraryTemplateToEdit, setHomeLibraryTemplateToEdit] = useState<TemplateDocument | null>(null);
 
-  const defaultTmpl = DEFAULT_TEMPLATES[0];
-
-  const [emailData, setEmailData] = useState<EmailData>({
-    headerTitle: defaultTmpl.headerTitle,
-    greeting: defaultTmpl.greeting,
-    buttonText: defaultTmpl.buttonText,
-    buttonUrl: defaultTmpl.buttonUrl,
-    bodyText: defaultTmpl.bodyText,
-    footerText: defaultTmpl.footerText,
-    primaryColor: defaultTmpl.primaryColor,
-    activeTemplateId: defaultTmpl.id,
-    subject: defaultTmpl.headerTitle,
-    contentSource: 'html',
-    customCodeHtml: defaultTmpl.customCodeHtml,
-  });
+  const [emailData, setEmailData] = useState<EmailData>(createInitialEmailData);
 
   const handleNavigate = (screen: Screen, transition: TransitionType = 'none') => {
     setTransitionType(transition);
@@ -122,20 +126,28 @@ export default function App() {
 
   const handleSignOut = async () => {
     if (!supabase || !isSupabaseConfigured) {
+      clearSessionDraftId(authUserId);
       setAuthenticated(false);
       setPasswordResetMode(false);
       setOpenLibraryOnEditor(false);
       setCurrentScreen('inicio');
+      setHomeLibraryTemplate(null);
+      setHomeLibraryTemplateToEdit(null);
+      setEmailData(createInitialEmailData());
       return;
     }
 
     const { error } = await supabase.auth.signOut();
     if (error) throw new Error(`Não foi possível sair da conta: ${error.message}`);
 
+    clearSessionDraftId(authUserId);
     setAuthenticated(false);
     setPasswordResetMode(false);
     setOpenLibraryOnEditor(false);
     setCurrentScreen('inicio');
+    setHomeLibraryTemplate(null);
+    setHomeLibraryTemplateToEdit(null);
+    setEmailData(createInitialEmailData());
   };
 
   const handleSelectHomeLibraryTemplate = (template: TemplateDocument) => {

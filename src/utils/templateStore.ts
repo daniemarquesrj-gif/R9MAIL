@@ -74,6 +74,53 @@ export function createDocumentId(): string {
   });
 }
 
+const SESSION_DRAFT_KEY = 'r9-mailer:editor-draft:v1';
+const pendingSessionDraftIds = new Map<string, Promise<string>>();
+
+/** Gives each browser tab its own draft row, even when several people share one login. */
+export function getOrCreateSessionDraftId(): Promise<string> {
+  const pending = getCurrentUser().then(async (user) => {
+    const existing = pendingSessionDraftIds.get(user.id);
+    if (existing) return existing;
+
+    const initialization = (async () => {
+      const storageKey = `${SESSION_DRAFT_KEY}:${user.id}`;
+      let storage: Storage | undefined;
+      try { storage = window.sessionStorage; } catch { /* Storage can be blocked by browser policy. */ }
+
+      let savedId = '';
+      try { savedId = storage?.getItem(storageKey) || ''; } catch { /* Start a fresh editor session. */ }
+      if (isUuid(savedId)) return savedId;
+
+      const latest = await loadLatestDraft();
+      const documentId = createDocumentId();
+      if (latest) {
+        await saveDraft(
+          latest.blocks,
+          { ...latest.emailData, documentId, contentSource: 'blocks' },
+          documentId,
+          latest.sourceTemplateId,
+        );
+      }
+      try { storage?.setItem(storageKey, documentId); } catch { /* The in-memory editor still has its own ID. */ }
+      return documentId;
+    })();
+
+    pendingSessionDraftIds.set(user.id, initialization);
+    try {
+      return await initialization;
+    } finally {
+      if (pendingSessionDraftIds.get(user.id) === initialization) pendingSessionDraftIds.delete(user.id);
+    }
+  });
+  return pending;
+}
+
+export function clearSessionDraftId(userId: string | null): void {
+  if (!userId) return;
+  try { window.sessionStorage.removeItem(`${SESSION_DRAFT_KEY}:${userId}`); } catch { /* Ignore blocked storage. */ }
+}
+
 async function getCurrentUser() {
   const client = getClient();
   const { data, error } = await client.auth.getSession();

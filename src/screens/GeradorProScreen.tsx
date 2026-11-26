@@ -43,9 +43,9 @@ import { BlockSelectorModal } from '../components/gerador/BlockSelectorModal';
 import { sanitizeBlockPropertyUpdate } from '../data/blockProperties';
 import {
   createDocumentId,
+  getOrCreateSessionDraftId,
   listSavedTemplates,
   loadDraft,
-  loadLatestDraft,
   saveDraft,
   saveTemplateDocument,
   restoreTemplateVersion,
@@ -244,14 +244,13 @@ export const GeradorProScreen: React.FC<GeradorProScreenProps> = ({
   useEffect(() => {
     if (documentId) return;
     let active = true;
-    // On a fresh page load, recover the most recently edited cloud draft unless the user explicitly chose a new template.
-    loadLatestDraft().then((draft) => {
+    getOrCreateSessionDraftId().then((sessionDraftId) => {
       if (!active) return;
-      setDocumentId(draft?.documentId || createDocumentId());
+      setDocumentId(sessionDraftId);
     }).catch(() => {
       if (!active) return;
       setDocumentId(createDocumentId());
-      showToast('Não foi possível localizar rascunhos anteriores na nuvem. O editor iniciará um novo rascunho.', 'error');
+      showToast('Não foi possível separar o rascunho desta sessão. O editor iniciará um novo rascunho.', 'error');
     });
     return () => { active = false; };
   }, [documentId, showToast]);
