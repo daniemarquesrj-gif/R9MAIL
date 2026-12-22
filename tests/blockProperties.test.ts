@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { getBlockPropertyDefinitions, sanitizeBlockPropertyUpdate } from '../src/data/blockProperties';
+import { sanitizeBlockPropertyUpdate } from '../src/data/blockProperties';
 
 describe('block property system', () => {
-  it('exposes content and typography properties by block type', () => {
-    const defs = getBlockPropertyDefinitions('text');
-    expect(defs.some((d) => d.key === 'text' && d.section === 'content')).toBe(true);
-    expect(defs.some((d) => d.key === 'fontSizePx' && d.section === 'typography')).toBe(true);
-    expect(defs.some((d) => d.key === 'alignment')).toBe(true);
+  it('completes addresses typed without https:// instead of discarding them', () => {
+    expect(sanitizeBlockPropertyUpdate({ buttonUrl: 'www.site.com.br/matricula' }).buttonUrl).toBe('https://www.site.com.br/matricula');
+    expect(sanitizeBlockPropertyUpdate({ buttonUrl: 'contato@site.com.br' }).buttonUrl).toBe('mailto:contato@site.com.br');
+    expect(sanitizeBlockPropertyUpdate({ buttonUrl: '{{var1}}' }).buttonUrl).toBe('{{var1}}');
+    expect(sanitizeBlockPropertyUpdate({ buttonUrl: '' }).buttonUrl).toBe('');
   });
 
   it('sanitizes URLs, colors and numeric ranges before state mutation', () => {

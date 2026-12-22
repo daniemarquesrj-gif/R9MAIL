@@ -1,9 +1,11 @@
 import type { EmailBlock, EmailData } from '../types';
+import { BLOCK_NAMES } from '../data/blockNames';
 import { normalizeBlocks } from './blockNormalizer';
+import { getRenderSettings, SOCIAL_NETWORKS } from './blockRenderer';
 import { contrastRatio } from './color';
 import { findUnknownVariables } from './sampleData';
 import { findForeignMergeTags } from './mergeTags';
-import { sanitizeUrl } from './security';
+import { normalizeLinkInput, sanitizeUrl } from './security';
 
 export type ChecklistSeverity = 'error' | 'warning';
 
@@ -18,22 +20,18 @@ export interface ChecklistIssue {
   target?: 'settings';
 }
 
+const UNSUBSCRIBE = /descadastr|deixar de receber|n[ãa]o (?:(?:quer|quiser|queira|deseja|desejar|deseje) )?(?:mais )?receber|parar de receber|sair da lista|cancelar (?:a |sua )?(?:inscri|assinatura|o recebimento|recebimento)|remover (?:meu|seu) e-?mail|unsubscribe|opt-?out/i;
+
 /** Gmail clips messages larger than ~102 KB and hides the rest behind "Ver mensagem inteira". */
 export const GMAIL_CLIP_BYTES = 102 * 1024;
 const SIZE_WARNING_BYTES = 90 * 1024;
-
-const BLOCK_NAMES: Record<string, string> = {
-  header: 'Cabeçalho', header_text: 'Cabeçalho', header_image: 'Imagem do cabeçalho', title: 'Título',
-  subtitle: 'Subtítulo', text: 'Texto', button: 'Botão', image: 'Imagem', coupon: 'Cupom',
-  divider: 'Divisor', social: 'Redes sociais', footer: 'Rodapé', columns: 'Colunas',
-};
 
 const PLACEHOLDER_HOSTS = /(^|\.)(exemplo\.com(\.br)?|example\.(com|org|net)|seusite\.com(\.br)?|suaempresa\.com(\.br)?)$/i;
 const GENERIC_ALTS = new Set([
   'imagem', 'imagem ilustrativa', 'imagem de cabeçalho', 'imagem do e-mail', 'banner promocional',
   'cabeçalho do e-mail', 'preview', 'image', 'banner',
 ]);
-const GENERIC_SOCIAL = /^https?:\/\/(www\.)?(instagram\.com|linkedin\.com|facebook\.com|wa\.me|whatsapp\.com)\/?$/i;
+const GENERIC_SOCIAL = /^https?:\/\/(www\.)?(instagram\.com|linkedin\.com|facebook\.com|wa\.me|whatsapp\.com|youtube\.com|tiktok\.com|x\.com|twitter\.com)\/?$/i;
 
 function plain(html: unknown): string {
   return String(html ?? '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
@@ -42,8 +40,8 @@ function plain(html: unknown): string {
 type LinkProblem = 'missing' | 'placeholder' | 'insecure' | null;
 
 function linkProblem(url: unknown): LinkProblem {
-  const raw = String(url ?? '').trim();
-  if (!raw || raw === '#' || raw === 'https://' || raw === 'http://') return 'missing';
+  const raw = normalizeLinkInput(url);
+  if (!raw || raw === '#') return 'missing';
   if (/^\{\{[^}]+\}\}$/.test(raw)) return null; // filled in by the sender
   const safe = sanitizeUrl(raw, 'href');
   if (!safe) return 'missing';
@@ -67,7 +65,7 @@ function anchorsIn(html: unknown): string[] {
 function textFields(block: EmailBlock): string[] {
   const values = [
     block.text, block.headerTitle, block.headerSubtitle, block.footerText, block.buttonLabel,
-    block.couponCode, block.couponDiscount, block.imageCaption,
+    block.couponCode, block.couponDiscount, block.couponTitle, block.couponExpiry, block.imageCaption, block.html,
   ];
   for (const cell of block.columns || []) values.push(cell.text, cell.buttonLabel);
   return values.filter((v): v is string => typeof v === 'string' && v.length > 0);
@@ -149,7 +147,10 @@ export function runEmailChecklist(rawBlocks: EmailBlock[], data: EmailData, tran
     }
   };
 
+  const cardBg = getRenderSettings(data).contentBgColor;
+  const hasUnsubscribe = blocks.some((block) => textFields(block).some((field) => UNSUBSCRIBE.test(plain(field))));
   let hasFooter = false;
+  let footerId: string | undefined;
   blocks.forEach((block) => {
     const id = block.id;
     const name = BLOCK_NAMES[block.type] || 'Bloco';
@@ -181,7 +182,7 @@ export function runEmailChecklist(rawBlocks: EmailBlock[], data: EmailData, tran
       case 'subtitle':
       case 'text':
         if (!plain(block.text)) add({ severity: 'warning', title: `${name} vazio`, blockId: id });
-        checkContrast(block.textColor || (block.type === 'title' ? '#1e1b4b' : '#334155'), block.bgColor || '#ffffff', size, Boolean(block.isBold), id, name);
+        checkContrast(block.textColor || (block.type === 'title' ? '#1e1b4b' : '#334155'), block.bgColor || cardBg, size, Boolean(block.isBold), id, name);
         break;
       case 'button':
         if (!plain(block.buttonLabel)) add({ severity: 'error', title: 'Botão sem texto', blockId: id });
@@ -195,12 +196,12 @@ export function runEmailChecklist(rawBlocks: EmailBlock[], data: EmailData, tran
         break;
       case 'coupon':
         if (!plain(block.couponCode)) add({ severity: 'error', title: 'Cupom sem código', blockId: id });
-        checkContrast('#0f172a', block.couponBgColor || '#f0fdf4', 22, true, id, name);
+        if (block.textColor) checkContrast(block.textColor, block.couponBgColor || '#f0fdf4', block.fontSizePx ?? 22, true, id, name);
+        checkContrast(block.couponBorderColor || '#16a34a', block.couponBgColor || '#f0fdf4', 13, true, id, `${name} (descrição)`);
         break;
       case 'social': {
-        const urls = [block.instagramUrl, block.whatsappUrl, block.linkedinUrl, block.facebookUrl, block.websiteUrl]
-          .map((u) => String(u ?? '').trim()).filter(Boolean);
-        if (!urls.length) add({ severity: 'warning', title: 'Redes sociais sem nenhum link', detail: 'O bloco aparecerá vazio.', blockId: id });
+        const urls = SOCIAL_NETWORKS.map(({ key }) => String(block[key] ?? '').trim()).filter(Boolean);
+        if (!urls.length) add({ severity: 'warning', title: 'Redes sociais sem nenhum link', detail: 'O bloco não aparecerá no e-mail enviado.', blockId: id });
         if (urls.some((u) => GENERIC_SOCIAL.test(u))) {
           add({ severity: 'warning', title: 'Rede social com link genérico', detail: 'Use o endereço do perfil da empresa (ex.: instagram.com/suaempresa), não só o site da rede.', blockId: id });
         }
@@ -209,6 +210,7 @@ export function runEmailChecklist(rawBlocks: EmailBlock[], data: EmailData, tran
       }
       case 'footer':
         hasFooter = true;
+        footerId = id;
         checkContrast(block.footerTextColor || '#64748b', block.footerBgColor || block.bgColor || '#f8fafc', size, Boolean(block.isBold), id, name);
         break;
       case 'columns':
@@ -221,18 +223,38 @@ export function runEmailChecklist(rawBlocks: EmailBlock[], data: EmailData, tran
             add({ severity: 'warning', title: `${what} está vazia`, blockId: id });
           }
         });
-        checkContrast(block.textColor || '#334155', block.bgColor || '#ffffff', block.fontSizePx ?? 14, false, id, name);
+        checkContrast(block.textColor || '#334155', block.bgColor || cardBg, block.fontSizePx ?? 14, false, id, name);
         if ((block.columns || []).some((cell) => plain(cell.buttonLabel))) {
           checkContrast(block.buttonTextColor || '#ffffff', block.buttonBgColor || '#4f46e5', 14, true, id, `${name} (botões)`);
         }
         break;
+      case 'html': {
+        if (!plain(block.html) && !/<img\b/i.test(block.html || '')) {
+          add({ severity: 'warning', title: 'Bloco de HTML vazio', detail: 'Ele não aparecerá no e-mail enviado.', blockId: id });
+          break;
+        }
+        const images = Array.from(String(block.html).matchAll(/<img\b[^>]*>/gi)).map((m) => m[0]);
+        if (images.some((tag) => /\bsrc\s*=\s*["']?data:/i.test(tag))) add({ severity: 'error', title: `${name}: imagem não está hospedada`, detail: 'Imagens embutidas no HTML são bloqueadas pelo Gmail e pelo Outlook.', blockId: id });
+        const withoutAlt = images.filter((tag) => !/\balt\s*=/i.test(tag)).length;
+        if (withoutAlt) add({ severity: 'warning', title: `${name}: ${withoutAlt} ${withoutAlt === 1 ? 'imagem sem descrição' : 'imagens sem descrição'}`, detail: 'Acrescente o atributo alt em cada imagem.', blockId: id });
+        break;
+      }
       default:
         break;
     }
   });
 
   if (!hasFooter) {
-    add({ severity: 'warning', title: 'E-mail sem rodapé', detail: 'Inclua quem envia e como deixar de receber; isso evita denúncias de spam.' });
+    if (!hasUnsubscribe) add({ severity: 'warning', title: 'E-mail sem rodapé', detail: 'Inclua quem envia e como deixar de receber; isso evita denúncias de spam.' });
+  } else if (!hasUnsubscribe) {
+    add({ severity: 'warning', title: 'O rodapé não diz como deixar de receber', detail: 'Gmail e Yahoo exigem uma saída fácil em envios em massa. Inclua um link ou uma instrução de descadastro.', blockId: footerId });
+  }
+
+  // Filters distrust e-mails that are just pictures, and nothing is readable while images are blocked.
+  const imageCount = (transportHtml.match(/<img\b/gi) || []).length;
+  const visibleText = blocks.filter((b) => b.type !== 'footer').flatMap(textFields).map(plain).join(' ');
+  if (imageCount > 0 && visibleText.length < 60) {
+    add({ severity: 'warning', title: 'E-mail quase só com imagens', detail: 'Repita em texto o mais importante: muitos programas bloqueiam imagens até a pessoa liberar, e filtros de spam desconfiam de e-mails sem texto.' });
   }
 
   // ----- size -----------------------------------------------------------------

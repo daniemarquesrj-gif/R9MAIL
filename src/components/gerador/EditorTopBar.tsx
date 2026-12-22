@@ -1,306 +1,121 @@
-import React, { useState } from 'react';
-import { SignOutButton } from '../auth/SignOutButton';
+import React, { useEffect, useState } from 'react';
 import {
-  Undo2,
-  Redo2,
-  Monitor,
-  Smartphone,
-  UploadCloud,
-  Download,
-  Edit2,
-  ArrowLeft,
-  Save,
-  FolderOpen,
-  ChevronDown,
-  Paintbrush,
+  ArrowLeft, ChevronDown, Download, FilePlus2, FileUp, FolderOpen, Menu, Monitor, Paintbrush, Redo2, Save, Smartphone, Undo2,
 } from 'lucide-react';
+import { SignOutButton } from '../auth/SignOutButton';
 
 interface EditorTopBarProps {
   subject: string;
-  onSubjectChange: (newSubject: string) => void;
+  onSubjectChange: (subject: string) => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
-  previewDevice: 'desktop' | 'mobile';
-  setPreviewDevice: (device: 'desktop' | 'mobile') => void;
-  lastSavedTime: string;
-  onOpenImportModal: () => void;
-  onOpenExportModal: () => void;
-  onNavigateHome: () => void;
-  onSave: () => void;
-  onOpenTemplates: () => void;
+  device: 'desktop' | 'mobile';
+  onDeviceChange: (device: 'desktop' | 'mobile') => void;
   saveStatus: 'saved' | 'saving' | 'dirty' | 'error';
+  lastSavedTime: string;
+  onNavigateHome: () => void;
+  onNew: () => void;
+  onImport: () => void;
+  onExport: () => void;
+  onSaveTemplate: () => void;
+  onOpenLibrary: () => void;
+  onOpenBrandKit: () => void;
   onSignOut: () => Promise<void>;
-  onOpenBrandKit?: () => void;
 }
 
-export const EditorTopBar: React.FC<EditorTopBarProps> = ({
-  subject,
-  onSubjectChange,
-  canUndo,
-  canRedo,
-  onUndo,
-  onRedo,
-  previewDevice,
-  setPreviewDevice,
-  lastSavedTime,
-  onOpenImportModal,
-  onOpenExportModal,
-  onNavigateHome,
-  onSave,
-  onOpenTemplates,
-  saveStatus,
-  onSignOut,
-  onOpenBrandKit,
-}) => {
-  const [isEditingSubject, setIsEditingSubject] = useState(false);
-  const [tempSubject, setTempSubject] = useState(subject);
-  const [isHtmlMenuOpen, setIsHtmlMenuOpen] = useState(false);
-  const [isTemplatesMenuOpen, setIsTemplatesMenuOpen] = useState(false);
+const STATUS = {
+  saved: { dot: 'bg-emerald-500', text: 'Rascunho salvo' },
+  saving: { dot: 'bg-amber-500 animate-pulse', text: 'Salvando…' },
+  dirty: { dot: 'bg-slate-400', text: 'Alterações não salvas' },
+  error: { dot: 'bg-red-500', text: 'Falha ao salvar' },
+};
 
-  const handleSaveSubject = () => {
-    setIsEditingSubject(false);
-    if (tempSubject.trim()) {
-      onSubjectChange(tempSubject.trim());
-    } else {
-      setTempSubject(subject);
-    }
-  };
+export const EditorTopBar: React.FC<EditorTopBarProps> = (props) => {
+  const { saveStatus, device } = props;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const status = STATUS[saveStatus];
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      handleSaveSubject();
-    } else if (e.key === 'Escape') {
-      setTempSubject(subject);
-      setIsEditingSubject(false);
-    }
-  };
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [menuOpen]);
+
+  const menuItem = (label: string, detail: string, icon: React.ReactNode, onClick: () => void) => (
+    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onClick(); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 cursor-pointer">
+      {icon}
+      <span><span className="block text-xs font-bold">{label}</span><span className="block text-[11px] text-slate-500">{detail}</span></span>
+    </button>
+  );
+  const iconButton = (label: string, icon: React.ReactNode, onClick: () => void, disabled = false) => (
+    <button type="button" title={label} aria-label={label} disabled={disabled} onClick={onClick} className="p-1.5 rounded-md text-slate-700 hover:bg-white disabled:text-slate-300 disabled:hover:bg-transparent cursor-pointer disabled:cursor-default">{icon}</button>
+  );
+  const deviceButton = (id: 'desktop' | 'mobile', label: string, icon: React.ReactNode) => (
+    <button type="button" aria-label={label} title={label} aria-pressed={device === id} onClick={() => props.onDeviceChange(id)} className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold cursor-pointer ${device === id ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}>
+      {icon}<span className="hidden xl:inline">{label}</span>
+    </button>
+  );
 
   return (
-    <header className="h-14 bg-white border-b border-slate-200/90 px-3 md:px-5 flex items-center justify-between gap-2 z-30 select-none shrink-0 shadow-2xs">
-      {/* Left: Branding, Home navigation & Email Title */}
-      <div className="flex items-center gap-2.5 min-w-0">
-        <button
-          type="button"
-          onClick={onNavigateHome}
-          className="p-1.5 hover:bg-slate-100 text-slate-500 hover:text-slate-800 rounded-lg transition-colors cursor-pointer"
-          title="Voltar ao início"
-        >
-          <ArrowLeft className="w-4 h-4" />
-        </button>
-
-        {/* Editable Subject / Campaign Title */}
-        <div className="flex items-center gap-1.5 min-w-0 max-w-[200px] sm:max-w-[280px] md:max-w-xs">
-          {isEditingSubject ? (
-            <input
-              type="text"
-              autoFocus
-              value={tempSubject}
-              onChange={(e) => setTempSubject(e.target.value)}
-              onBlur={handleSaveSubject}
-              onKeyDown={handleKeyDown}
-              className="px-2 py-0.5 text-xs font-semibold text-slate-800 border border-indigo-400 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 w-full"
-              placeholder="Assunto do e-mail..."
-            />
-          ) : (
-            <div
-              onClick={() => {
-                setTempSubject(subject);
-                setIsEditingSubject(true);
-              }}
-              className="flex items-center gap-1 px-2 py-1 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer group min-w-0"
-              title="Clique para editar o assunto/título do e-mail"
-            >
-              <span className="text-xs font-semibold text-slate-700 truncate group-hover:text-slate-900">
-                {subject || 'E-mail sem assunto'}
-              </span>
-              <Edit2 className="w-3 h-3 text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
-            </div>
-          )}
-        </div>
-
-        {/* Persistence status */}
-        <div className="hidden xl:flex items-center gap-1.5 text-[11px] font-medium pl-1">
-          <span className={`w-1.5 h-1.5 rounded-full ${saveStatus === 'saved' ? 'bg-emerald-500' : saveStatus === 'saving' ? 'bg-amber-500 animate-pulse' : saveStatus === 'error' ? 'bg-red-500' : 'bg-slate-400'}`} />
-          <span className={saveStatus === 'error' ? 'text-red-500' : 'text-slate-400'}>
-            {saveStatus === 'saved' ? `Rascunho salvo na nuvem${lastSavedTime ? ` ${lastSavedTime}` : ''}` : saveStatus === 'saving' ? 'Salvando...' : saveStatus === 'error' ? 'Falha ao salvar' : 'Alterações não salvas'}
-          </span>
+    <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-2 md:px-4 flex items-center justify-between gap-2 z-30">
+      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+        <button type="button" onClick={props.onNavigateHome} title="Voltar ao início" aria-label="Voltar ao início" className="p-1.5 shrink-0 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"><ArrowLeft className="w-4 h-4" /></button>
+        <div className="hidden sm:block min-w-0 flex-1 max-w-sm">
+          <input
+            aria-label="Assunto do e-mail"
+            value={props.subject}
+            onChange={(e) => props.onSubjectChange(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur(); }}
+            maxLength={200}
+            placeholder="Escreva o assunto do e-mail"
+            className="block w-full truncate rounded-md border border-transparent px-1.5 py-0.5 text-sm font-semibold text-slate-800 hover:border-slate-200 focus:border-indigo-400 focus:outline-none"
+          />
+          <p role="status" className={`flex items-center gap-1.5 px-1.5 text-[11px] ${saveStatus === 'error' ? 'text-red-600' : 'text-slate-500'}`}>
+            <span className={`w-1.5 h-1.5 rounded-full ${status.dot}`} /> {status.text}{saveStatus === 'saved' && props.lastSavedTime ? ` ${props.lastSavedTime}` : ''}
+          </p>
         </div>
       </div>
 
-      {/* Center: Undo / Redo & Device Selector */}
-      <div className="flex items-center gap-2">
-        {/* Undo / Redo */}
-        <div className="flex items-center bg-slate-100/80 rounded-lg p-0.5 border border-slate-200/80">
-          <button
-            type="button"
-            disabled={!canUndo}
-            onClick={onUndo}
-            className={`p-1.5 rounded-md transition-all ${
-              canUndo
-                ? 'text-slate-700 hover:text-slate-900 hover:bg-white shadow-2xs cursor-pointer active:scale-95'
-                : 'text-slate-300 cursor-not-allowed'
-            }`}
-            title="Desfazer (Ctrl+Z)"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            disabled={!canRedo}
-            onClick={onRedo}
-            className={`p-1.5 rounded-md transition-all ${
-              canRedo
-                ? 'text-slate-700 hover:text-slate-900 hover:bg-white shadow-2xs cursor-pointer active:scale-95'
-                : 'text-slate-300 cursor-not-allowed'
-            }`}
-            title="Refazer (Ctrl+Y)"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-          </button>
+      <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center rounded-lg bg-slate-100 p-0.5">
+          {iconButton('Desfazer (Ctrl+Z)', <Undo2 className="w-4 h-4" />, props.onUndo, !props.canUndo)}
+          {iconButton('Refazer (Ctrl+Y)', <Redo2 className="w-4 h-4" />, props.onRedo, !props.canRedo)}
         </div>
-
-        {/* Device Switcher (Desktop 600px / Mobile 375px) */}
-        <div className="flex items-center bg-slate-100/80 rounded-lg p-0.5 border border-slate-200/80">
-          <button
-            type="button"
-            onClick={() => setPreviewDevice('desktop')}
-            className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all ${
-              previewDevice === 'desktop'
-                ? 'bg-white text-indigo-700 shadow-2xs font-semibold'
-                : 'text-slate-600 hover:text-slate-900 cursor-pointer'
-            }`}
-            title="Visualização no computador (600px)"
-          >
-            <Monitor className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Computador</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setPreviewDevice('mobile')}
-            className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all ${
-              previewDevice === 'mobile'
-                ? 'bg-white text-indigo-700 shadow-2xs font-semibold'
-                : 'text-slate-600 hover:text-slate-900 cursor-pointer'
-            }`}
-            title="Visualização no celular (375px)"
-          >
-            <Smartphone className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Celular</span>
-          </button>
+        <div className="flex items-center rounded-lg bg-slate-100 p-0.5" role="group" aria-label="Tamanho da tela">
+          {deviceButton('desktop', 'Computador', <Monitor className="w-4 h-4" />)}
+          {deviceButton('mobile', 'Celular', <Smartphone className="w-4 h-4" />)}
         </div>
       </div>
 
-      {/* Right: E-mail management and export/import actions */}
-      <div className="flex items-center gap-1.5 sm:gap-2">
+      <div className="flex items-center justify-end gap-1.5 flex-1">
         <div className="relative">
-          <button
-            type="button"
-            onClick={() => { setIsTemplatesMenuOpen((open) => !open); setIsHtmlMenuOpen(false); }}
-            aria-haspopup="menu"
-            aria-expanded={isTemplatesMenuOpen}
-            className="px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg border border-slate-200 transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
-            title="Publicar um modelo ou abrir a biblioteca compartilhada"
-          >
-            <FolderOpen className="w-3.5 h-3.5 text-slate-500" />
-            <span className="hidden sm:inline">Biblioteca</span><span className="sm:hidden">Modelos</span>
-            <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isTemplatesMenuOpen ? 'rotate-180' : ''}`} />
+          <button type="button" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)} className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+            <Menu className="w-4 h-4 md:hidden" /><span className="hidden md:inline">Arquivo</span><ChevronDown className="w-3.5 h-3.5 text-slate-400" />
           </button>
-          {isTemplatesMenuOpen && (
+          {menuOpen && (
             <>
-              <button
-                type="button"
-                aria-label="Fechar menu de templates"
-                className="fixed inset-0 z-40 cursor-default"
-                onClick={() => setIsTemplatesMenuOpen(false)}
-              />
-              <div role="menu" className="absolute right-0 top-full mt-2 z-50 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setIsTemplatesMenuOpen(false); onSave(); }}
-                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
-                >
-                  <Save className="h-4 w-4" />
-                  <span><strong className="block text-xs">Salvar template</strong><span className="block text-[10px] font-normal text-slate-500">Publicar na biblioteca compartilhada</span></span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setIsTemplatesMenuOpen(false); onOpenTemplates(); }}
-                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
-                >
-                  <FolderOpen className="h-4 w-4" />
-                  <span><strong className="block text-xs">Abrir biblioteca</strong><span className="block text-[10px] font-normal text-slate-500">Consultar e usar modelos da equipe</span></span>
-                </button>
-                {onOpenBrandKit && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => { setIsTemplatesMenuOpen(false); onOpenBrandKit(); }}
-                    className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
-                  >
-                    <Paintbrush className="h-4 w-4" />
-                    <span><strong className="block text-xs">Kit da marca</strong><span className="block text-[10px] font-normal text-slate-500">Cores, fonte, logo e redes padrão</span></span>
-                  </button>
-                )}
+              <button type="button" aria-label="Fechar menu" tabIndex={-1} onClick={() => setMenuOpen(false)} className="fixed inset-0 z-40 cursor-default" />
+              <div role="menu" className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                {menuItem('Novo e-mail', 'Em branco ou a partir de um modelo', <FilePlus2 className="w-4 h-4" />, props.onNew)}
+                {menuItem('Importar HTML', 'Trazer um e-mail pronto', <FileUp className="w-4 h-4" />, props.onImport)}
+                <div className="my-1 border-t border-slate-100" />
+                {menuItem('Abrir biblioteca', 'Modelos da equipe', <FolderOpen className="w-4 h-4" />, props.onOpenLibrary)}
+                {menuItem('Salvar template', 'Publicar na biblioteca (Ctrl+S)', <Save className="w-4 h-4" />, props.onSaveTemplate)}
+                <div className="my-1 border-t border-slate-100" />
+                {menuItem('Kit da marca', 'Cores, fonte, logo e redes', <Paintbrush className="w-4 h-4" />, props.onOpenBrandKit)}
               </div>
             </>
           )}
         </div>
-
-        {/* Export is the primary action; importing remains available in the same menu. */}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => { setIsHtmlMenuOpen((open) => !open); setIsTemplatesMenuOpen(false); }}
-            aria-haspopup="menu"
-            aria-expanded={isHtmlMenuOpen}
-            className="px-3 sm:px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-xs font-bold rounded-lg shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
-            title="Exportar o e-mail ou importar um HTML existente"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Exportar</span>
-            <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isHtmlMenuOpen ? 'rotate-180' : ''}`} />
-          </button>
-          {isHtmlMenuOpen && (
-            <>
-              <button
-                type="button"
-                aria-label="Fechar menu HTML"
-                className="fixed inset-0 z-40 cursor-default"
-                onClick={() => setIsHtmlMenuOpen(false)}
-              />
-              <div role="menu" className="absolute right-0 top-full mt-2 z-50 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setIsHtmlMenuOpen(false); onOpenImportModal(); }}
-                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
-                >
-                  <UploadCloud className="h-4 w-4" />
-                  <span>Importar HTML</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setIsHtmlMenuOpen(false); onOpenExportModal(); }}
-                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
-                >
-                  <Download className="h-4 w-4" />
-                  <span>Exportar HTML</span>
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-
+        <button type="button" onClick={props.onImport} className="hidden lg:flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"><FileUp className="w-4 h-4" /> Importar</button>
+        <button type="button" onClick={props.onExport} className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700 cursor-pointer"><Download className="w-4 h-4" /> Exportar</button>
         <SignOutButton
-          onSignOut={onSignOut}
+          onSignOut={props.onSignOut}
           compactOnMobile
-          className="flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:cursor-wait disabled:opacity-60 sm:px-3"
+          className="hidden shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:cursor-wait disabled:opacity-60 sm:flex"
         />
       </div>
     </header>

@@ -1,18 +1,17 @@
-import React, { useEffect, useRef, useImperativeHandle, forwardRef } from 'react';
-import { sanitizeRichText } from '../utils/security';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { escapeHtml, sanitizeRichText } from '../utils/security';
 
 export interface RichTextEditorRef {
-  focus: () => void;
   execCommand: (command: string, value?: string) => void;
-  insertHtml: (html: string) => void;
   insertText: (text: string) => void;
   getSelectionText: () => string;
-  hasSelection: () => boolean;
   saveSelection: () => void;
-  restoreSelection: () => boolean;
-  hasSavedSelection: () => boolean;
-  clearSavedSelection: () => void;
   applyInlineStyle: (property: string, value: string) => boolean;
+  /** Link around the cursor, if any. */
+  currentLink: () => { href: string; text: string } | null;
+  /** Updates the link around the cursor or puts a new one in place of the selection. `html` is the visible text, escaped. */
+  applyLink: (href: string, html: string) => void;
+  removeLink: () => void;
 }
 
 interface RichTextEditorProps {
@@ -20,281 +19,205 @@ interface RichTextEditorProps {
   onChange: (newValue: string) => void;
   placeholder?: string;
   className?: string;
-  style?: React.CSSProperties;
   minHeight?: string;
-  onFocus?: () => void;
-  onBlur?: () => void;
-  onSelectionChange?: (selectedText: string) => void;
+  /** Enter does not break the line. */
+  singleLine?: boolean;
+  ariaLabelledby?: string;
 }
 
-export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>(
-  (
-    {
-      value,
-      onChange,
-      placeholder = 'Digite o texto aqui...',
-      className = '',
-      style,
-      minHeight = '110px',
-      onFocus,
-      onBlur,
-      onSelectionChange,
+/** Pasted text without its original formatting, keeping the line breaks. */
+export function plainTextToHtml(text: string, singleLine = false): string {
+  const clean = text.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+  return escapeHtml(singleLine ? clean.replace(/\s*\n\s*/g, ' ') : clean).replace(/\n/g, '<br>');
+}
+
+export const RichTextEditor = forwardRef<RichTextEditorRef, RichTextEditorProps>(({
+  value, onChange, placeholder = 'Digite o texto aqui…', className = '', minHeight = '110px', singleLine = false, ariaLabelledby,
+}, ref) => {
+  const editorRef = useRef<HTMLDivElement>(null);
+  const lastHtmlRef = useRef<string | null>(null);
+  /** Last cursor or selection inside the editor; toolbar buttons and color pickers take the focus away. */
+  const rangeRef = useRef<Range | null>(null);
+  const [isEmpty, setIsEmpty] = useState(!value);
+
+  const refreshEmpty = () => {
+    const editor = editorRef.current;
+    setIsEmpty(!editor || (!editor.textContent?.trim() && !editor.querySelector('li,img')));
+  };
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor || value === lastHtmlRef.current) return;
+    const html = sanitizeRichText((value || '').replace(/\n/g, '<br/>'));
+    // Don't rebuild the text (and lose the cursor) when it only differs in how it is written.
+    if (editor.innerHTML !== html) {
+      editor.innerHTML = html;
+      rangeRef.current = null;
+    }
+    lastHtmlRef.current = value;
+    refreshEmpty();
+  }, [value]);
+
+  const emit = () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    refreshEmpty();
+    const html = editor.textContent?.trim() || editor.querySelector('li,img') ? sanitizeRichText(editor.innerHTML) : '';
+    if (html === lastHtmlRef.current) return;
+    lastHtmlRef.current = html;
+    onChange(html);
+  };
+
+  const saveSelection = () => {
+    const selection = window.getSelection();
+    if (selection?.rangeCount && editorRef.current?.contains(selection.anchorNode)) rangeRef.current = selection.getRangeAt(0).cloneRange();
+  };
+
+  /** Focuses the editor with the last selection, or with the cursor at the end. */
+  const restoreSelection = (): Range | null => {
+    const editor = editorRef.current;
+    const selection = window.getSelection();
+    if (!editor || !selection) return null;
+    editor.focus();
+    let range = rangeRef.current;
+    if (!range || !editor.contains(range.commonAncestorContainer)) {
+      range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
+    }
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return range;
+  };
+
+  const linkAtRange = (): HTMLAnchorElement | null => {
+    const range = rangeRef.current;
+    const editor = editorRef.current;
+    if (!range || !editor?.contains(range.commonAncestorContainer)) return null;
+    const node = range.commonAncestorContainer;
+    const element = node instanceof Element ? node : node.parentElement;
+    return element?.closest('a') || (element && element !== editor.parentElement && !range.collapsed && range.cloneContents().children.length === 1
+      ? Array.from(element.querySelectorAll('a')).find((a) => range.intersectsNode(a)) || null
+      : null);
+  };
+
+  const command = (name: string, argument = '') => {
+    restoreSelection();
+    // Tags instead of styled spans: they are what e-mail clients understand best.
+    document.execCommand('styleWithCSS', false, 'false');
+    document.execCommand(name, false, argument);
+    saveSelection();
+    emit();
+  };
+
+  useImperativeHandle(ref, () => ({
+    execCommand: command,
+    insertText: (text) => command('insertText', text),
+    getSelectionText: () => {
+      const range = rangeRef.current;
+      return range && editorRef.current?.contains(range.commonAncestorContainer) ? range.toString() : '';
     },
-    ref
-  ) => {
-    const editorRef = useRef<HTMLDivElement>(null);
-    const lastHtmlRef = useRef<string | null>(null);
-    const savedSelectionRef = useRef<Range | null>(null);
-
-    // Synchronize innerHTML when value prop changes externally or on mount
-    useEffect(() => {
-      if (editorRef.current) {
-        if (value !== lastHtmlRef.current) {
-          let displayHtml = value || '';
-          if (displayHtml.includes('\n') && !/<[a-z][\s\S]*>/i.test(displayHtml)) {
-            displayHtml = displayHtml.replace(/\n/g, '<br/>');
-          }
-          displayHtml = sanitizeRichText(displayHtml);
-          editorRef.current.innerHTML = displayHtml;
-          lastHtmlRef.current = displayHtml;
-        }
+    saveSelection,
+    applyInlineStyle: (property, styleValue) => {
+      const range = restoreSelection();
+      if (!range || range.collapsed) return false;
+      const parent = range.commonAncestorContainer;
+      const holder = parent instanceof HTMLElement ? parent : parent.parentElement;
+      // Dragging the color picker fires many changes: reuse the wrapper instead of nesting one per change.
+      if (holder?.tagName === 'SPAN' && holder !== editorRef.current && holder.textContent === range.toString()) {
+        holder.style.setProperty(property, styleValue);
+      } else {
+        const wrapper = document.createElement('span');
+        wrapper.style.setProperty(property, styleValue);
+        wrapper.appendChild(range.extractContents());
+        wrapper.querySelectorAll<HTMLElement>('[style]').forEach((el) => el.style.removeProperty(property));
+        range.insertNode(wrapper);
+        range.selectNodeContents(wrapper);
       }
-    }, [value]);
-
-    // Handle plain-text paste only (strip all incoming HTML, styles, fonts, etc.)
-    const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      const plainText = e.clipboardData.getData('text/plain');
-      if (!plainText) return;
-
-      const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0) {
-        const range = sel.getRangeAt(0);
+      rangeRef.current = range.cloneRange();
+      emit();
+      return true;
+    },
+    currentLink: () => {
+      const link = linkAtRange();
+      return link ? { href: link.getAttribute('href') || '', text: link.textContent || '' } : null;
+    },
+    applyLink: (href, html) => {
+      const link = linkAtRange();
+      if (link) {
+        link.setAttribute('href', href);
+        if (escapeHtml(link.textContent || '') !== html) link.innerHTML = html;
+        emit();
+        return;
+      }
+      const range = restoreSelection();
+      if (!range) return;
+      const wasCollapsed = range.collapsed;
+      const anchor = document.createElement('a');
+      anchor.setAttribute('href', href);
+      // Same words: keep their formatting inside the link.
+      if (!range.collapsed && escapeHtml(range.toString().trim()) === html) anchor.appendChild(range.extractContents());
+      else {
         range.deleteContents();
-
-        // Convert newline characters into text nodes or break lines cleanly
-        const textNode = document.createTextNode(plainText);
-        range.insertNode(textNode);
-
-        // Move cursor right after the newly inserted plain text
-        range.setStartAfter(textNode);
-        range.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      } else if (editorRef.current) {
-        editorRef.current.innerText += plainText;
+        anchor.innerHTML = html;
       }
-      handleInput();
-    };
-
-    // Handle user input
-    const handleInput = () => {
-      if (editorRef.current) {
-        const html = editorRef.current.innerHTML;
-        const sanitized = sanitizeRichText(html);
-        lastHtmlRef.current = sanitized;
-        onChange(sanitized);
+      // A link added at the end of a word would stick to it.
+      const before = document.createRange();
+      before.selectNodeContents(editorRef.current as HTMLElement);
+      before.setEnd(range.startContainer, range.startOffset);
+      if (wasCollapsed && /\S$/.test(before.toString())) {
+        const space = document.createTextNode(' ');
+        range.insertNode(space);
+        range.setStartAfter(space);
       }
-    };
+      range.insertNode(anchor);
+      range.setStartAfter(anchor);
+      range.collapse(true);
+      rangeRef.current = range.cloneRange();
+      emit();
+    },
+    removeLink: () => {
+      const link = linkAtRange();
+      if (!link) return;
+      link.replaceWith(...Array.from(link.childNodes));
+      rangeRef.current = null;
+      emit();
+    },
+  }));
 
-    // Check and preserve selection so toolbar clicks do not destroy the range.
-    const handleSelection = () => {
-      if (!window.getSelection || !editorRef.current) return;
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0 || !editorRef.current.contains(sel.anchorNode)) {
-        savedSelectionRef.current = null;
-        onSelectionChange?.('');
-        return;
-      }
-
-      const range = sel.getRangeAt(0);
-      if (range.collapsed || !sel.toString()) {
-        savedSelectionRef.current = null;
-        onSelectionChange?.('');
-        return;
-      }
-
-      savedSelectionRef.current = range.cloneRange();
-      onSelectionChange?.(sel.toString());
-    };
-
-    const isSavedSelectionValid = () => {
-      const range = savedSelectionRef.current;
-      const editor = editorRef.current;
-      if (!range || !editor) return false;
-      try {
-        return editor.contains(range.commonAncestorContainer) && !range.collapsed;
-      } catch {
-        return false;
-      }
-    };
-
-    // Expose imperative handle for toolbar execution
-    useImperativeHandle(ref, () => ({
-      focus: () => {
-        if (editorRef.current) {
-          editorRef.current.focus();
-        }
-      },
-      execCommand: (command: string, value: string = '') => {
-        if (!editorRef.current) return;
-
-        editorRef.current.focus();
-        const sel = window.getSelection();
-        if (sel && savedSelectionRef.current) {
-          try {
-            sel.removeAllRanges();
-            sel.addRange(savedSelectionRef.current);
-          } catch {
-            // The DOM may have been rebuilt; keep the current caret in that case.
-          }
-        }
-
-        document.execCommand(command, false, value);
-        handleInput();
-        handleSelection();
-      },
-      insertHtml: (html: string) => {
-        if (editorRef.current) {
-          editorRef.current.focus();
-          const sel = window.getSelection();
-          if (sel && savedSelectionRef.current) {
-            try {
-              sel.removeAllRanges();
-              sel.addRange(savedSelectionRef.current);
-            } catch {
-              // The DOM may have changed; fall back to the current caret.
-            }
-          }
-          if (sel && sel.rangeCount > 0) {
-            const range = sel.getRangeAt(0);
-            range.deleteContents();
-            const el = document.createElement('div');
-            el.innerHTML = sanitizeRichText(html);
-            const frag = document.createDocumentFragment();
-            let node;
-            let lastNode;
-            while ((node = el.firstChild)) {
-              lastNode = frag.appendChild(node);
-            }
-            range.insertNode(frag);
-            if (lastNode) {
-              range.setStartAfter(lastNode);
-              range.collapse(true);
-              sel.removeAllRanges();
-              sel.addRange(range);
-              savedSelectionRef.current = range.cloneRange();
-            }
-          } else {
-            editorRef.current.innerHTML += sanitizeRichText(html);
-          }
-          handleInput();
-        }
-      },
-      insertText: (text: string) => {
-        if (editorRef.current) {
-          editorRef.current.focus();
-          const sel = window.getSelection();
-          if (sel && savedSelectionRef.current) {
-            try {
-              sel.removeAllRanges();
-              sel.addRange(savedSelectionRef.current);
-            } catch {
-              // The DOM may have changed; keep the current caret.
-            }
-          }
-          document.execCommand('insertText', false, text);
-          handleInput();
-          handleSelection();
-        }
-      },
-      getSelectionText: () => {
-        const sel = window.getSelection();
-        return sel ? sel.toString() : '';
-      },
-      hasSelection: () => {
-        const sel = window.getSelection();
-        return Boolean(sel && sel.toString().length > 0);
-      },
-      saveSelection: () => {
-        handleSelection();
-      },
-      restoreSelection: () => {
-        if (!editorRef.current || !savedSelectionRef.current) return false;
-        try {
-          if (!editorRef.current.contains(savedSelectionRef.current.commonAncestorContainer)) return false;
-          const sel = window.getSelection();
-          if (!sel) return false;
-          editorRef.current.focus();
-          sel.removeAllRanges();
-          sel.addRange(savedSelectionRef.current);
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      hasSavedSelection: () => isSavedSelectionValid(),
-      clearSavedSelection: () => {
-        savedSelectionRef.current = null;
-        onSelectionChange?.('');
-      },
-      applyInlineStyle: (property: string, value: string) => {
-        if (!editorRef.current || !isSavedSelectionValid()) return false;
-        try {
-          const sel = window.getSelection();
-          if (!sel || !savedSelectionRef.current) return false;
-          editorRef.current.focus();
-          sel.removeAllRanges();
-          sel.addRange(savedSelectionRef.current);
-          const range = sel.getRangeAt(0);
-          const wrapper = document.createElement('span');
-          wrapper.style.setProperty(property, value);
-          const fragment = range.extractContents();
-          wrapper.appendChild(fragment);
-          range.insertNode(wrapper);
-          const nextRange = document.createRange();
-          nextRange.selectNodeContents(wrapper);
-          sel.removeAllRanges();
-          sel.addRange(nextRange);
-          savedSelectionRef.current = nextRange.cloneRange();
-          handleInput();
-          return true;
-        } catch {
-          return false;
-        }
-      },
-    }));
-
-    return (
-      <div className="relative w-full group">
-        <div
-          ref={editorRef}
-          contentEditable
-          suppressContentEditableWarning
-          onInput={handleInput}
-          onPaste={handlePaste}
-          onBlur={() => {
-            handleInput();
-            if (onBlur) onBlur();
-          }}
-          onFocus={onFocus}
-          onKeyUp={handleSelection}
-          onMouseUp={handleSelection}
-          onSelect={handleSelection}
-          style={{ minHeight, ...style }}
-          className={`w-full p-3 text-xs leading-relaxed border border-slate-300 rounded-xl bg-white text-slate-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all font-sans overflow-y-auto ${className}`}
-        />
-        {(!value || value.trim() === '' || value.trim() === '<br>' || value.trim() === '<br/>') && (
-          <div
-            onClick={() => editorRef.current?.focus()}
-            className="absolute top-3 left-3 text-xs text-slate-400 pointer-events-none select-none font-sans"
-          >
-            {placeholder}
-          </div>
-        )}
-      </div>
-    );
-  }
-);
+  return (
+    <div className="relative w-full">
+      <div
+        ref={editorRef}
+        contentEditable
+        suppressContentEditableWarning
+        role="textbox"
+        aria-multiline={!singleLine}
+        aria-labelledby={ariaLabelledby}
+        onInput={() => { saveSelection(); emit(); }}
+        onBlur={emit}
+        onKeyUp={saveSelection}
+        onMouseUp={saveSelection}
+        onKeyDown={(e) => {
+          const inList = (window.getSelection()?.anchorNode?.parentElement)?.closest('li');
+          if (e.key !== 'Enter' || (inList && !singleLine)) return;
+          e.preventDefault();
+          // <br> spaces the same in every e-mail client; the <div> browsers insert does not.
+          if (!singleLine) document.execCommand('insertLineBreak');
+        }}
+        onPaste={(e) => {
+          e.preventDefault();
+          const html = plainTextToHtml(e.clipboardData.getData('text/plain'), singleLine);
+          if (html) document.execCommand('insertHTML', false, html);
+          saveSelection();
+          emit();
+        }}
+        style={{ minHeight }}
+        className={`w-full p-2.5 text-xs leading-relaxed bg-white text-slate-800 outline-none max-h-80 overflow-y-auto ${className}`}
+      />
+      {isEmpty && <div className="absolute top-2.5 left-2.5 text-xs text-slate-400 pointer-events-none select-none">{placeholder}</div>}
+    </div>
+  );
+});
 
 RichTextEditor.displayName = 'RichTextEditor';

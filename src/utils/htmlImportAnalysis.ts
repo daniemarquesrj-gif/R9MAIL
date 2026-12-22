@@ -1,8 +1,10 @@
-import type { EmailBlock } from '../types';
-import { backgroundUrl, parseHtmlToBlocks, prepareImportDocument } from './htmlParser';
+import type { EmailBlock, EmailData } from '../types';
+import { backgroundUrl, importEmail, prepareImportDocument } from './htmlParser';
 
 export interface HtmlImportAnalysis {
   blocks: EmailBlock[];
+  /** Page/card colors and width of the original. */
+  settings: Partial<EmailData>;
   blockCount: number;
   sourceWordCount: number;
   retainedWordCount: number;
@@ -17,13 +19,13 @@ export interface HtmlImportAnalysis {
 
 const CONTENT_FIELDS: Array<keyof EmailBlock> = [
   'text', 'headerTitle', 'headerSubtitle', 'footerText', 'buttonLabel',
-  'couponCode', 'couponDiscount', 'couponTitle', 'couponExpiry', 'imageAlt', 'imageCaption',
+  'couponCode', 'couponDiscount', 'couponTitle', 'couponExpiry', 'imageAlt', 'imageCaption', 'html',
 ];
 
 const BLOCK_BOUNDARY_SELECTOR = 'address, article, aside, blockquote, br, center, div, footer, h1, h2, h3, h4, h5, h6, header, hr, li, ol, p, section, table, td, th, tr, ul';
 
 const LINK_FIELDS: Array<keyof EmailBlock> = [
-  'buttonUrl', 'imageLink', 'instagramUrl', 'whatsappUrl', 'linkedinUrl', 'facebookUrl', 'websiteUrl',
+  'buttonUrl', 'imageLink', 'instagramUrl', 'whatsappUrl', 'linkedinUrl', 'facebookUrl', 'websiteUrl', 'youtubeUrl', 'tiktokUrl', 'twitterUrl',
 ];
 
 function getWords(value: string): string[] {
@@ -84,7 +86,7 @@ function countMatchingOccurrences(source: string[], output: string[]): number {
  * complex layout/styling can still be simplified during block conversion.
  */
 export function analyzeHtmlConversion(html: string): HtmlImportAnalysis {
-  const blocks = parseHtmlToBlocks(html);
+  const { blocks, settings } = importEmail(html);
   // Same cleaned document the parser sees: hidden preheaders and tracking pixels
   // are intentionally dropped and must not count as lost content.
   const sourceDoc = prepareImportDocument(html) || new DOMParser().parseFromString('', 'text/html');
@@ -160,6 +162,7 @@ export function analyzeHtmlConversion(html: string): HtmlImportAnalysis {
 
   return {
     blocks,
+    settings,
     blockCount: blocks.length,
     sourceWordCount: sourceWords.length,
     retainedWordCount,

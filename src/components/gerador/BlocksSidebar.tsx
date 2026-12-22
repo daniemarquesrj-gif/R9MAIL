@@ -1,276 +1,115 @@
 import React, { useState } from 'react';
-import { EmailBlock, BlockType } from '../../types';
-import { BlockSelectorModal } from './BlockSelectorModal';
-import {
-  PlusCircle,
-  Layers,
-  Heading,
-  Type,
-  AlignLeft,
-  Image as ImageIcon,
-  MousePointerClick,
-  Ticket,
-  Minus,
-  Share2,
-  PanelBottom,
-  GripVertical,
-  Columns3,
-} from 'lucide-react';
-import type { SavedBlock } from '../../utils/personalLibraryStore';
+import { Copy, EyeOff, GripVertical, Trash2 } from 'lucide-react';
+import { blockIcon } from '../../data/blockCatalog';
+import { BLOCK_NAMES } from '../../data/blockNames';
+import type { EmailBlock } from '../../types';
+import { BlockPalette, DRAG_MOVE, type BlockPaletteProps } from './BlockPalette';
 
-interface BlocksSidebarProps {
+interface BlocksSidebarProps extends BlockPaletteProps {
   blocks: EmailBlock[];
   selectedBlockId: string | null;
-  setSelectedBlockId: (id: string) => void;
-  onAddBlock: (type: BlockType, insertAfterIndex?: number) => void;
-  onReorder: (fromIndex: number, toIndex: number) => void;
-  savedBlocks?: SavedBlock[];
-  savedBlocksError?: string | null;
-  onInsertSavedBlock?: (saved: SavedBlock) => void;
-  onDeleteSavedBlock?: (saved: SavedBlock) => void;
-  onOpenAddBlock?: () => void;
+  onSelect: (id: string) => void;
+  /** Moves a block to a position, counted before it is taken out of its place. */
+  onMove: (id: string, index: number) => void;
+  /** Inserts what was dragged from the palette. */
+  onDropPayload: (payload: string, index: number) => void;
+  onDuplicate: (id: string) => void;
+  onDelete: (id: string) => void;
 }
 
-interface BlockDefinition {
-  type: BlockType;
-  name: string;
-  description: string;
-  category: 'text' | 'media' | 'cta' | 'structure';
-  icon: React.ReactNode;
-  badgeColor: string;
-}
+const strip = (html: unknown): string => String(html ?? '')
+  .replace(/<br\s*\/?>|<\/(?:p|div|li)>/gi, ' ').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 
-const AVAILABLE_BLOCKS: BlockDefinition[] = [
-  {
-    type: 'header_text',
-    name: 'Cabeçalho / Banner',
-    description: 'Faixa colorida com título e subtítulo',
-    category: 'structure',
-    icon: <Heading className="w-4 h-4 text-blue-600" />,
-    badgeColor: 'bg-blue-50 text-blue-700 border-blue-200',
-  },
-  {
-    type: 'title',
-    name: 'Título Principal',
-    description: 'Texto de destaque para seções e novidades',
-    category: 'text',
-    icon: <Heading className="w-4 h-4 text-indigo-600" />,
-    badgeColor: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-  },
-  {
-    type: 'subtitle',
-    name: 'Subtítulo',
-    description: 'Complemento de apoio ao título',
-    category: 'text',
-    icon: <Type className="w-4 h-4 text-purple-600" />,
-    badgeColor: 'bg-purple-50 text-purple-700 border-purple-200',
-  },
-  {
-    type: 'text',
-    name: 'Parágrafo / Texto',
-    description: 'Corpo da mensagem e conteúdo principal',
-    category: 'text',
-    icon: <AlignLeft className="w-4 h-4 text-slate-600" />,
-    badgeColor: 'bg-slate-50 text-slate-700 border-slate-200',
-  },
-  {
-    type: 'image',
-    name: 'Imagem / Banner',
-    description: 'Foto do produto, hero banner ou anúncio',
-    category: 'media',
-    icon: <ImageIcon className="w-4 h-4 text-emerald-600" />,
-    badgeColor: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  },
-  {
-    type: 'columns',
-    name: 'Colunas',
-    description: 'Itens lado a lado',
-    category: 'media',
-    icon: <Columns3 className="w-4 h-4 text-teal-600" />,
-    badgeColor: 'bg-teal-50 text-teal-700 border-teal-200',
-  },
-  {
-    type: 'button',
-    name: 'Botão CTA',
-    description: 'Botão de clique para ação e links externos',
-    category: 'cta',
-    icon: <MousePointerClick className="w-4 h-4 text-amber-600" />,
-    badgeColor: 'bg-amber-50 text-amber-700 border-amber-200',
-  },
-  {
-    type: 'coupon',
-    name: 'Cupom de Desconto',
-    description: 'Caixa de oferta com código promocional',
-    category: 'cta',
-    icon: <Ticket className="w-4 h-4 text-rose-600" />,
-    badgeColor: 'bg-rose-50 text-rose-700 border-rose-200',
-  },
-  {
-    type: 'divider',
-    name: 'Linha Divisória',
-    description: 'Separação visual entre blocos de conteúdo',
-    category: 'structure',
-    icon: <Minus className="w-4 h-4 text-slate-500" />,
-    badgeColor: 'bg-slate-50 text-slate-600 border-slate-200',
-  },
-  {
-    type: 'social',
-    name: 'Redes Sociais',
-    description: 'Links para Instagram, WhatsApp, LinkedIn',
-    category: 'structure',
-    icon: <Share2 className="w-4 h-4 text-sky-600" />,
-    badgeColor: 'bg-sky-50 text-sky-700 border-sky-200',
-  },
-  {
-    type: 'footer',
-    name: 'Rodapé Legal',
-    description: 'Assinatura, copyright e links de descadastro',
-    category: 'structure',
-    icon: <PanelBottom className="w-4 h-4 text-slate-600" />,
-    badgeColor: 'bg-slate-50 text-slate-700 border-slate-200',
-  },
-];
+/** A few words of the content, to tell one "Texto" from another. */
+function summary(block: EmailBlock): string {
+  if (block.type === 'columns') return (block.columns || []).map((cell) => strip(cell.text) || strip(cell.buttonLabel) || strip(cell.imageAlt)).filter(Boolean).join(' · ');
+  return strip(block.headerTitle) || strip(block.text) || strip(block.buttonLabel) || strip(block.imageAlt) || strip(block.couponCode) || strip(block.footerText) || strip(block.html).slice(0, 80);
+}
 
 export const BlocksSidebar: React.FC<BlocksSidebarProps> = ({
-  blocks,
-  selectedBlockId,
-  setSelectedBlockId,
-  onAddBlock,
-  onReorder,
-  savedBlocks,
-  savedBlocksError,
-  onInsertSavedBlock,
-  onDeleteSavedBlock,
-  onOpenAddBlock,
+  blocks, selectedBlockId, onSelect, onMove, onDropPayload, onDuplicate, onDelete, ...palette
 }) => {
-  const [isAddBlockModalOpen, setIsAddBlockModalOpenState] = useState(false);
-  const setIsAddBlockModalOpen = (open: boolean) => {
-    if (open) onOpenAddBlock?.();
-    setIsAddBlockModalOpenState(open);
-  };
+  const [tab, setTab] = useState<'palette' | 'structure'>('palette');
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
 
-  // Drag and drop state for layers list
-  const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
-  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const tabButton = (id: typeof tab, label: string) => (
+    <button type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`flex-1 rounded-md py-1.5 text-xs font-semibold cursor-pointer ${tab === id ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}>{label}</button>
+  );
 
   return (
-    <div className="w-full h-full flex flex-col bg-white border-r border-slate-200/90 select-none relative">
-      {/* Floating Add Block Modal/Popover */}
-      <BlockSelectorModal
-        isOpen={isAddBlockModalOpen}
-        onClose={() => setIsAddBlockModalOpen(false)}
-        onAddBlock={(type) => {
-          onAddBlock(type);
-          setIsAddBlockModalOpen(false);
-        }}
-        savedBlocks={savedBlocks}
-        savedBlocksError={savedBlocksError}
-        onInsertSavedBlock={onInsertSavedBlock}
-        onDeleteSavedBlock={onDeleteSavedBlock}
-      />
-
-      {/* Sidebar title */}
-      <div className="px-3 py-2.5 bg-slate-50/80 border-b border-slate-200/80 flex items-center justify-between text-xs text-slate-500 shrink-0">
-        <span className="font-semibold text-slate-700">Blocos ({blocks.length})</span>
-        <span className="text-[11px] text-slate-400">Arraste para reordenar</span>
+    <div className="w-full h-full flex flex-col bg-white border-r border-slate-200">
+      <div className="p-3 border-b border-slate-200 shrink-0">
+        <div role="tablist" className="flex gap-1 rounded-lg bg-slate-100 p-1">
+          {tabButton('palette', 'Adicionar')}
+          {tabButton('structure', `Estrutura (${blocks.length})`)}
+        </div>
       </div>
 
-      <div className="flex-grow flex flex-col min-h-0 overflow-hidden">
-          {/* Prominent Action Button to Open Floating Block Menu */}
-          <div className="p-3 border-b border-slate-200/80 bg-white shrink-0">
-            <button
-              type="button"
-              onClick={() => setIsAddBlockModalOpen(true)}
-              className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer"
-            >
-              <PlusCircle className="w-4 h-4" />
-              <span>Adicionar Bloco</span>
-            </button>
-          </div>
-
-          <div className="flex-grow overflow-y-auto p-3 space-y-2 min-h-0">
-            {blocks.length === 0 ? (
-              <div className="p-6 text-center text-slate-400 text-xs border border-dashed border-slate-200 rounded-xl space-y-3">
-                <Layers className="w-8 h-8 mx-auto text-slate-300" />
-                <div>
-                  <p className="font-bold text-slate-700">Nenhum bloco no e-mail</p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Comece adicionando o primeiro bloco</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsAddBlockModalOpen(true)}
-                  className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold text-xs hover:bg-indigo-700 transition-colors shadow-2xs inline-flex items-center gap-1.5 cursor-pointer"
+      <div className="flex-grow overflow-y-auto min-h-0">
+        {tab === 'palette' ? (
+          <>
+            <p className="px-3.5 pt-3 text-[11px] text-slate-500">Arraste para o e-mail ou clique para inserir depois do bloco selecionado.</p>
+            <BlockPalette {...palette} />
+          </>
+        ) : blocks.length === 0 ? (
+          <p className="p-6 text-center text-xs text-slate-500">O e-mail ainda não tem blocos.</p>
+        ) : (
+          <ol
+            className="p-3"
+            onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropIndex(null); }}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              const payload = e.dataTransfer.getData('text/plain');
+              if (dropIndex !== null) {
+                if (payload.startsWith(DRAG_MOVE)) onMove(payload.slice(DRAG_MOVE.length), dropIndex);
+                else onDropPayload(payload, dropIndex);
+              }
+              setDropIndex(null);
+            }}
+          >
+            {blocks.map((block, index) => {
+              const Icon = blockIcon(block.type);
+              const selected = block.id === selectedBlockId;
+              return (
+                <li
+                  key={block.id}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', `${DRAG_MOVE}${block.id}`);
+                  }}
+                  onDragEnd={() => setDropIndex(null)}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setDropIndex(e.clientY < rect.top + rect.height / 2 ? index : index + 1);
+                  }}
+                  className="group relative py-0.5"
                 >
-                  <PlusCircle className="w-3.5 h-3.5" />
-                  <span>Adicionar primeiro bloco</span>
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                {blocks.map((block, idx) => {
-                  const isSelected = block.id === selectedBlockId;
-                  const isBeingDragged = draggedIdx === idx;
-                  const isTargeted = dragOverIdx === idx && draggedIdx !== idx;
-                  const def = AVAILABLE_BLOCKS.find((b) => b.type === block.type);
-
-                  return (
-                    <div
-                      key={block.id}
-                      draggable
-                      onDragStart={(e) => {
-                        setDraggedIdx(idx);
-                        e.dataTransfer.effectAllowed = 'move';
-                        e.dataTransfer.setData('text/plain', String(idx));
-                      }}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
-                        if (dragOverIdx !== idx) setDragOverIdx(idx);
-                      }}
-                      onDragEnter={(e) => {
-                        e.preventDefault();
-                        if (dragOverIdx !== idx) setDragOverIdx(idx);
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (draggedIdx !== null && draggedIdx !== idx) {
-                          onReorder(draggedIdx, idx);
-                        }
-                        setDraggedIdx(null);
-                        setDragOverIdx(null);
-                      }}
-                      onDragEnd={() => {
-                        setDraggedIdx(null);
-                        setDragOverIdx(null);
-                      }}
-                      onClick={() => setSelectedBlockId(block.id)}
-                      className={`group p-2 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-2 select-none ${
-                        isBeingDragged
-                          ? 'opacity-40 border-dashed border-indigo-500 bg-indigo-50/50'
-                          : isTargeted
-                          ? 'bg-indigo-100/90 border-indigo-600 ring-2 ring-indigo-500/40 shadow-xs'
-                          : isSelected
-                          ? 'bg-indigo-50/90 border-indigo-500 ring-1 ring-indigo-500/30 shadow-2xs'
-                          : 'bg-white hover:bg-slate-50 border-slate-200/90'
-                      }`}
-                    >
-                      {/* A lista serve apenas para selecionar e arrastar os blocos. */}
-                      <div className="flex items-center gap-2 min-w-0 flex-grow">
-                        <div className="text-slate-400 group-hover:text-slate-600 cursor-grab active:cursor-grabbing shrink-0">
-                          <GripVertical className="w-3.5 h-3.5" />
-                        </div>
-                        <p className={`text-xs font-semibold truncate ${isSelected ? 'text-indigo-950 font-bold' : 'text-slate-800'}`}>
-                          {def?.name || block.type}
-                        </p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-
+                  {dropIndex === index && <span className="absolute inset-x-0 -top-px h-0.5 rounded bg-indigo-600" />}
+                  {dropIndex === index + 1 && index === blocks.length - 1 && <span className="absolute inset-x-0 -bottom-px h-0.5 rounded bg-indigo-600" />}
+                  <div className={`flex items-center gap-1.5 rounded-lg border p-1.5 ${selected ? 'border-indigo-500 bg-indigo-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
+                    <GripVertical className="w-3.5 h-3.5 shrink-0 text-slate-400 cursor-grab" aria-hidden="true" />
+                    <button type="button" onClick={() => onSelect(block.id)} aria-pressed={selected} className="flex min-w-0 flex-grow items-center gap-2 text-left cursor-pointer">
+                      <Icon className="w-4 h-4 shrink-0 text-indigo-600" aria-hidden="true" />
+                      <span className="min-w-0">
+                        <span className="block text-xs font-semibold text-slate-800">{BLOCK_NAMES[block.type]}</span>
+                        {summary(block) && <span className="block truncate text-[11px] text-slate-500">{summary(block)}</span>}
+                      </span>
+                    </button>
+                    {block.hideOnMobile && <EyeOff className="w-3.5 h-3.5 shrink-0 text-slate-400" aria-label="Escondido no celular" />}
+                    <span className="hidden shrink-0 group-hover:flex group-focus-within:flex">
+                      <button type="button" onClick={() => onDuplicate(block.id)} title="Duplicar" aria-label="Duplicar bloco" className="p-1 rounded text-slate-500 hover:text-indigo-600 cursor-pointer"><Copy className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => onDelete(block.id)} title="Excluir" aria-label="Excluir bloco" className="p-1 rounded text-slate-500 hover:text-rose-600 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
     </div>
   );
 };

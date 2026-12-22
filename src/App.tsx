@@ -1,21 +1,22 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Screen, TransitionType, EmailData } from './types';
-import { DEFAULT_TEMPLATES } from './data/templates';
 import type { TemplateDocument } from './utils/templateStore';
 
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { DailyNoticeModal } from './components/DailyNoticeModal';
 
-import { GeradorProScreen } from './screens/GeradorProScreen';
 import { InicioScreen } from './screens/InicioScreen';
-import { BibliotecaScreen } from './screens/BibliotecaScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { ResetPasswordScreen } from './components/auth/ResetPasswordScreen';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
-import { clearSessionDraftId } from './utils/templateStore';
+import { clearSessionDraftId, createDocumentId } from './utils/templateStore';
+
+// The editor is most of the code; login and home open without waiting for it.
+const GeradorProScreen = lazy(() => import('./screens/GeradorProScreen').then((m) => ({ default: m.GeradorProScreen })));
+const BibliotecaScreen = lazy(() => import('./screens/BibliotecaScreen').then((m) => ({ default: m.BibliotecaScreen })));
 
 function getLocalDateKey() {
   const now = new Date();
@@ -26,19 +27,16 @@ function getLocalDateKey() {
 }
 
 function createInitialEmailData(): EmailData {
-  const template = DEFAULT_TEMPLATES[0];
   return {
-    headerTitle: template.headerTitle,
-    greeting: template.greeting,
-    buttonText: template.buttonText,
-    buttonUrl: template.buttonUrl,
-    bodyText: template.bodyText,
-    footerText: template.footerText,
-    primaryColor: template.primaryColor,
-    activeTemplateId: template.id,
-    subject: template.headerTitle,
-    contentSource: 'html',
-    customCodeHtml: template.customCodeHtml,
+    headerTitle: '',
+    greeting: '',
+    buttonText: '',
+    buttonUrl: '',
+    bodyText: '',
+    primaryColor: '#003bb3',
+    activeTemplateId: '',
+    subject: '',
+    contentSource: 'blocks',
   };
 }
 
@@ -113,7 +111,6 @@ export default function App() {
 
   const [currentScreen, setCurrentScreen] = useState<Screen>('inicio');
   const [transitionType, setTransitionType] = useState<TransitionType>('none');
-  const [openLibraryOnEditor, setOpenLibraryOnEditor] = useState(false);
   const [homeLibraryTemplate, setHomeLibraryTemplate] = useState<TemplateDocument | null>(null);
   const [homeLibraryTemplateToEdit, setHomeLibraryTemplateToEdit] = useState<TemplateDocument | null>(null);
 
@@ -129,7 +126,6 @@ export default function App() {
       clearSessionDraftId(authUserId);
       setAuthenticated(false);
       setPasswordResetMode(false);
-      setOpenLibraryOnEditor(false);
       setCurrentScreen('inicio');
       setHomeLibraryTemplate(null);
       setHomeLibraryTemplateToEdit(null);
@@ -143,7 +139,6 @@ export default function App() {
     clearSessionDraftId(authUserId);
     setAuthenticated(false);
     setPasswordResetMode(false);
-    setOpenLibraryOnEditor(false);
     setCurrentScreen('inicio');
     setHomeLibraryTemplate(null);
     setHomeLibraryTemplateToEdit(null);
@@ -153,6 +148,14 @@ export default function App() {
   const handleSelectHomeLibraryTemplate = (template: TemplateDocument) => {
     setHomeLibraryTemplateToEdit(null);
     setHomeLibraryTemplate(template);
+    handleNavigate('gerador_pro', 'push');
+  };
+
+  /** Opens the editor on a given draft, or on a new e-mail. */
+  const handleOpenDocument = (documentId: string = createDocumentId()) => {
+    setHomeLibraryTemplate(null);
+    setHomeLibraryTemplateToEdit(null);
+    setEmailData({ ...createInitialEmailData(), documentId });
     handleNavigate('gerador_pro', 'push');
   };
 
@@ -229,9 +232,11 @@ export default function App() {
             transition={{ duration: transitionType === 'none' ? 0.15 : 0.35, ease: 'easeInOut' }}
             className="flex-grow flex flex-col w-full min-h-0"
           >
+            <Suspense fallback={<p className="p-10 text-center text-sm text-slate-500">Carregando…</p>}>
             {currentScreen === 'inicio' && (
               <InicioScreen
-                onNavigate={handleNavigate}
+                onNewEmail={() => handleOpenDocument()}
+                onOpenDraft={handleOpenDocument}
                 onSelectLibraryTemplate={handleSelectHomeLibraryTemplate}
                 onOpenLibrary={() => {
                   handleNavigate('biblioteca', 'push');
@@ -251,11 +256,7 @@ export default function App() {
                   setHomeLibraryTemplateToEdit(template);
                   handleNavigate('gerador_pro', 'push');
                 }}
-                onCreateTemplate={() => {
-                  setHomeLibraryTemplate(null);
-                  setHomeLibraryTemplateToEdit(null);
-                  handleNavigate('gerador_pro', 'push');
-                }}
+                onCreateTemplate={() => handleOpenDocument()}
               />
             )}
 
@@ -264,8 +265,6 @@ export default function App() {
                 emailData={emailData}
                 setEmailData={setEmailData}
                 onNavigate={handleNavigate}
-                openLibraryOnStart={openLibraryOnEditor}
-                onLibraryStartHandled={() => setOpenLibraryOnEditor(false)}
                 initialTemplateToUse={homeLibraryTemplate}
                 onInitialTemplateHandled={() => setHomeLibraryTemplate(null)}
                 initialTemplateToEdit={homeLibraryTemplateToEdit}
@@ -273,6 +272,7 @@ export default function App() {
                 onSignOut={handleSignOut}
               />
             )}
+            </Suspense>
           </motion.div>
         </AnimatePresence>
       </main>

@@ -31,12 +31,12 @@ const columnsBlock: EmailBlock = {
 };
 
 describe('columns block', () => {
-  it('normalizes to 2–3 cells and drops unknown keys', () => {
+  it('normalizes to 2–4 cells and drops unknown keys', () => {
     const block = normalizeBlock({ id: 'c', type: 'columns', columns: [{ text: 'a', onclick: 'x' }] });
     expect(block?.columns).toHaveLength(2);
     expect(block?.columns?.[0]).toEqual({ text: 'a' });
     const many = normalizeBlock({ id: 'c', type: 'columns', columns: [{}, {}, {}, {}, {}] });
-    expect(many?.columns).toHaveLength(3);
+    expect(many?.columns).toHaveLength(4);
   });
 
   it('renders stackable table cells with escaped content', () => {
@@ -107,7 +107,7 @@ describe('columns block', () => {
   });
 });
 
-describe('preheader, title and Outlook buttons', () => {
+describe('preheader, title and buttons', () => {
   it('exports a hidden preheader and the subject as <title>', () => {
     const html = compileBlocksForEmail([{ id: 't', type: 'text', text: 'Corpo' }], data({ preheader: 'Garanta sua vaga <hoje>' }));
     expect(html).toContain('<title>Matrícula aberta</title>');
@@ -126,19 +126,7 @@ describe('preheader, title and Outlook buttons', () => {
     expect(extractEmailMeta('<body><p style="color:red">Olá</p><div style="display:none">tarde</div></body>').preheader).toBeUndefined();
   });
 
-  it('emits a VML roundrect for Outlook with escaped, plain-text label', () => {
-    const html = compileBlocksForEmail([{ id: 'b', type: 'button', buttonLabel: '<b>Quero</b> --> agora', buttonUrl: 'https://site.com/?a=1&b=2', buttonBgColor: '#e11d48' }], data());
-    expect(html).toContain('v:roundrect');
-    expect(html).toContain('fillcolor="#e11d48"');
-    expect(html).toContain('<!--[if !mso]><!-->');
-    const vml = html.slice(html.indexOf('<v:roundrect'), html.indexOf('</v:roundrect>'));
-    expect(vml).not.toContain('<b>');
-    expect(vml).toContain('Quero --&gt; agora');
-    // The non-Outlook link is still a real anchor.
-    expect(html).toMatch(/<a href="https:\/\/site\.com\/\?a=1&amp;b=2"/);
-  });
-
-  it('round-trips buttons exported with VML', () => {
+  it('round-trips exported buttons', () => {
     const html = compileBlocksForEmail([{ id: 'b1', type: 'button', buttonLabel: 'Inscreva-se', buttonUrl: 'https://site.com' }], data());
     const blocks = parseHtmlToBlocks(html);
     expect(blocks).toHaveLength(1);
@@ -186,7 +174,7 @@ describe('export checklist', () => {
       { id: 'b', type: 'button', buttonLabel: 'Acessar', buttonUrl: 'https://portal.estacio.br' },
       { id: 'i', type: 'image', imageUrl: 'https://cdn.site.com/a.png', imageAlt: 'Alunos no campus' },
       columnsBlock,
-      { id: 'f', type: 'footer', footerText: 'Enviado para {{email}}' },
+      { id: 'f', type: 'footer', footerText: 'Enviado para {{email}}. Para não receber mais, responda SAIR.' },
     ], data(), compileBlocksForEmail([], data()));
     expect(issues).toEqual([]);
   });

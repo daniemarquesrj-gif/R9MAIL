@@ -116,6 +116,16 @@ export function getOrCreateSessionDraftId(): Promise<string> {
   return pending;
 }
 
+/**
+ * Makes this tab reopen the document being edited. Starting from a model creates a new
+ * document, and reloading the page used to bring back the previous one.
+ */
+export async function rememberSessionDraftId(documentId: string): Promise<void> {
+  if (!isUuid(documentId)) return;
+  const user = await getCurrentUser();
+  try { window.sessionStorage.setItem(`${SESSION_DRAFT_KEY}:${user.id}`, documentId); } catch { /* Storage can be blocked by browser policy. */ }
+}
+
 export function clearSessionDraftId(userId: string | null): void {
   if (!userId) return;
   try { window.sessionStorage.removeItem(`${SESSION_DRAFT_KEY}:${userId}`); } catch { /* Ignore blocked storage. */ }
@@ -372,6 +382,45 @@ export async function loadLatestDraft(): Promise<DraftSnapshot | null> {
     blocks: normalizeBlocks(data.blocks),
     emailData: (data.email_data || {}) as EmailData,
   };
+}
+
+export interface DraftSummary extends DraftSnapshot {
+  /** Every stored copy with this same content; each browser tab starts from a copy of the last draft. */
+  documentIds: string[];
+}
+
+/** Latest private drafts with content, without repeating identical copies. */
+export async function listDrafts(limit = 6): Promise<DraftSummary[]> {
+  const client = getClient();
+  const user = await getCurrentUser();
+  const { data, error } = await client
+    .from('mailer_drafts')
+    .select('document_id, source_template_id, blocks, email_data, saved_at')
+    .eq('user_id', user.id)
+    .order('saved_at', { ascending: false })
+    .limit(limit * 3);
+  if (error) throw error;
+  const byContent = new Map<string, DraftSummary>();
+  (data || []).forEach((row) => {
+    const emailData = (row.email_data || {}) as EmailData;
+    const key = JSON.stringify([row.blocks, emailData.subject || '', emailData.preheader || '']);
+    const known = byContent.get(key);
+    if (known) {
+      known.documentIds.push(String(row.document_id));
+      return;
+    }
+    const blocks = normalizeBlocks(row.blocks);
+    if (!blocks.length) return;
+    byContent.set(key, {
+      savedAt: String(row.saved_at),
+      documentId: String(row.document_id),
+      documentIds: [String(row.document_id)],
+      sourceTemplateId: row.source_template_id ? String(row.source_template_id) : null,
+      blocks,
+      emailData,
+    });
+  });
+  return Array.from(byContent.values()).slice(0, limit);
 }
 
 export async function loadDraft(documentId?: string): Promise<DraftSnapshot | null> {

@@ -134,3 +134,8 @@
 .r9-auth-mode-toggle{width:100%;border:1px solid #dce6f0;border-radius:10px;background:#fff;color:#07549b;font-size:12px;font-weight:700;padding:13px 14px;cursor:pointer;margin-top:4px}.r9-auth-mode-toggle:hover{background:#f3f8fc}.r9-auth-help a{color:#07549b;font-weight:700;text-decoration:underline;text-underline-offset:3px}.r9-auth-help a:hover{color:#06457f}
 .r9-reset-success-icon{display:flex;align-items:center;justify-content:center;width:58px;height:58px;border-radius:18px;background:#eaf9f0;color:#198754;margin-bottom:20px}
 .r9-auth-mode-toggle:disabled{opacity:.6;cursor:wait}
+
+/* Tailwind resets lists and links; inside the text editor they must look like what they are. */
+.r9-rich ul { list-style: disc; padding-left: 1.25rem; }
+.r9-rich ol { list-style: decimal; padding-left: 1.25rem; }
+.r9-rich a { color: #2563eb; text-decoration: underline; }

@@ -1,6 +1,7 @@
 import type { EmailBlock } from '../types';
 import { normalizeBlocks } from './blockNormalizer';
-import { sanitizeRichText, sanitizeUrl } from './security';
+import { safeHref, SOCIAL_NETWORKS } from './blockRenderer';
+import { sanitizeEmailFragment, sanitizeRichText, sanitizeUrl } from './security';
 
 const BLOCK_TAGS = /^(p|div|h[1-6]|li|ul|ol|blockquote|tr|table)$/;
 
@@ -10,7 +11,11 @@ export function richTextToPlainText(html: unknown): string {
   if (!source.trim()) return '';
   if (typeof DOMParser === 'undefined') return source.replace(/<[^>]*>/g, '').trim();
 
-  const doc = new DOMParser().parseFromString(`<div>${sanitizeRichText(source.replace(/\n/g, '<br/>'))}</div>`, 'text/html');
+  return markupToPlainText(sanitizeRichText(source.replace(/\n/g, '<br/>')));
+}
+
+function markupToPlainText(markup: string): string {
+  const doc = new DOMParser().parseFromString(`<div>${markup}</div>`, 'text/html');
   const root = doc.body.firstElementChild;
   if (!root) return '';
 
@@ -49,7 +54,7 @@ export function richTextToPlainText(html: unknown): string {
 }
 
 function link(label: string, url: unknown): string {
-  const href = sanitizeUrl(url, 'href');
+  const href = safeHref(url);
   if (!href || href === '#') return label;
   return label ? `${label}: ${href}` : href;
 }
@@ -70,23 +75,24 @@ function blockToText(block: EmailBlock): string {
       return link(richTextToPlainText(block.buttonLabel) || 'Acessar', block.buttonUrl);
     case 'image':
     case 'header_image': {
-      const href = sanitizeUrl(block.imageLink, 'href');
+      const href = safeHref(block.imageLink);
       const alt = (block.imageAlt || '').trim();
       if (href) return link(alt ? `[${alt}]` : '', href);
       return '';
     }
     case 'coupon':
-      return [block.couponDiscount && richTextToPlainText(block.couponDiscount), block.couponCode && `Cupom: ${richTextToPlainText(block.couponCode)}`]
-        .filter(Boolean).join('\n');
+      return [
+        richTextToPlainText(block.couponTitle),
+        richTextToPlainText(block.couponDiscount),
+        block.couponCode && `Cupom: ${richTextToPlainText(block.couponCode)}`,
+        richTextToPlainText(block.couponExpiry),
+      ].filter(Boolean).join('\n');
     case 'divider':
       return '----------------------------------------';
     case 'social':
-      return [
-        ['Instagram', block.instagramUrl], ['WhatsApp', block.whatsappUrl], ['LinkedIn', block.linkedinUrl],
-        ['Facebook', block.facebookUrl], ['Site', block.websiteUrl],
-      ]
-        .filter(([, url]) => sanitizeUrl(url, 'href'))
-        .map(([label, url]) => link(String(label), url))
+      return SOCIAL_NETWORKS
+        .filter(({ key }) => safeHref(block[key]))
+        .map(({ key, label }) => link(label, block[key]))
         .join('\n');
     case 'footer':
       return richTextToPlainText(block.footerText);
@@ -96,13 +102,15 @@ function blockToText(block: EmailBlock): string {
           const parts: string[] = [];
           const text = richTextToPlainText(cell.text);
           if (text) parts.push(text);
-          else if (cell.imageAlt && sanitizeUrl(cell.imageLink, 'href')) parts.push(link(`[${cell.imageAlt}]`, cell.imageLink));
+          else if (cell.imageAlt && safeHref(cell.imageLink)) parts.push(link(`[${cell.imageAlt}]`, cell.imageLink));
           const label = richTextToPlainText(cell.buttonLabel);
           if (label) parts.push(link(label, cell.buttonUrl));
           return parts.join('\n');
         })
         .filter(Boolean)
         .join('\n\n');
+    case 'html':
+      return typeof DOMParser === 'undefined' ? '' : markupToPlainText(sanitizeEmailFragment(block.html));
     default:
       return '';
   }

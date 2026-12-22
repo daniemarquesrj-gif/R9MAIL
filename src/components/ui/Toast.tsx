@@ -23,7 +23,7 @@ export const Toast: React.FC<ToastProps> = ({ message, kind = 'success', onClose
   }[kind];
 
   return (
-    <div role="status" aria-live="polite" className={`fixed top-20 right-4 md:right-6 z-[100] max-w-[calc(100vw-2rem)] md:max-w-md border shadow-lg rounded-xl px-4 py-3 flex items-start gap-3 ${styles.wrapper}`}>
+    <div role="status" aria-live="polite" className={`fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-[100] w-max max-w-[calc(100vw-2rem)] md:max-w-md border shadow-lg rounded-xl px-4 py-3 flex items-start gap-3 ${styles.wrapper}`}>
       {styles.icon}
       <span className="text-sm font-semibold leading-5 flex-1">{message}</span>
       <button type="button" onClick={onClose} aria-label="Fechar notificação" className="p-0.5 rounded hover:bg-black/5 shrink-0">

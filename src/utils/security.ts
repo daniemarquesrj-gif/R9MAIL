@@ -93,6 +93,47 @@ export function sanitizeUrl(value: unknown, kind: 'href' | 'src' = 'href'): stri
   return SAFE_URL_PROTOCOLS.test(raw) ? raw.replace(/[\"'<>]/g, '') : '';
 }
 
+/**
+ * Completes what people actually type or paste in a link field: "www.site.com",
+ * "wa.me/5521…" or "contato@site.com". Without this the address was rejected as
+ * invalid and silently discarded, and the button was exported with href="#".
+ */
+export function normalizeLinkInput(value: unknown): string {
+  const raw = String(value ?? '').trim().replace(/^<|>$/g, '');
+  if (!raw || raw === 'https://' || raw === 'http://') return '';
+  if (/^(https?:|mailto:|tel:|\/\/|#|\{\{)/i.test(raw)) return raw;
+  if (/^[^\s@/:]+@[^\s@/:]+\.[a-z]{2,}$/i.test(raw)) return `mailto:${raw}`;
+  if (/^[\p{L}\d-]+(\.[\p{L}\d-]+)+(?::\d+)?(?:[/?#].*)?$/iu.test(raw)) return `https://${raw}`;
+  return raw;
+}
+
+const LABEL_BLOCK_TAGS = 'p,div,h1,h2,h3,h4,h5,h6,li,ul,ol,blockquote';
+
+/**
+ * A button label lives inside an <a>, and HTML does not allow a link inside a
+ * link: the browser closes the button and leaves an ordinary text link next to an
+ * empty one. Links are therefore taken out of the label (their address is returned
+ * so it can become the button's destination) and block tags become spaces.
+ */
+export function splitButtonLabel(html: unknown): { label: string; href: string } {
+  const source = String(html ?? '');
+  if (!/<(?:a|p|div|h[1-6]|li|ul|ol|blockquote|br)\b/i.test(source) || typeof DOMParser === 'undefined') {
+    return { label: source, href: '' };
+  }
+  const doc = new DOMParser().parseFromString(`<div>${source}</div>`, 'text/html');
+  const root = doc.body.firstElementChild;
+  if (!root) return { label: source, href: '' };
+  let href = '';
+  root.querySelectorAll('a').forEach((anchor) => {
+    href ||= sanitizeUrl(normalizeLinkInput(anchor.getAttribute('href')), 'href');
+    // Also drop the link look (blue, underlined) that came with the anchor.
+    anchor.replaceWith(...Array.from(anchor.childNodes));
+  });
+  root.querySelectorAll('br').forEach((br) => br.replaceWith(' '));
+  root.querySelectorAll(LABEL_BLOCK_TAGS).forEach((el) => el.replaceWith(' ', ...Array.from(el.childNodes), ' '));
+  return { label: root.innerHTML.replace(/\s+/g, ' ').trim(), href };
+}
+
 /** Splits a style attribute on top-level semicolons (ignores those inside quotes or parentheses). */
 function splitDeclarations(value: string): string[] {
   const parts: string[] = [];
@@ -139,17 +180,11 @@ function sanitizeStyleAttribute(value: string): string {
     .filter((declaration) => !UNSAFE_DECLARATION.test(declaration))
     .filter((declaration) => !/url\s*\(/i.test(declaration) || hasOnlySafeUrls(declaration))
     .map((declaration) => declaration.replace(/[<>]/g, ''))
-    .join('; ');
+    .join(';');
 }
 
 function sanitizeStyleElement(styleElement: Element): void {
-  const css = styleElement.textContent || '';
-  styleElement.textContent = css
-    .replace(/@import[^;]+;?/gi, '')
-    .replace(/expression\s*\([^)]*\)/gi, '')
-    .replace(/behavior\s*:[^;]+;?/gi, '')
-    .replace(/-moz-binding\s*:[^;]+;?/gi, '')
-    .replace(/url\s*\(\s*(['"]?)\s*(?:javascript:|vbscript:)[^)]*\)/gi, '');
+  styleElement.textContent = sanitizeCss(styleElement.textContent || '');
 }
 
 function sanitizeElements(elements: Element[], allowedTags: Set<string>, allowStyle: boolean): void {
@@ -208,7 +243,7 @@ function sanitizeElements(elements: Element[], allowedTags: Set<string>, allowSt
       if (tag === 'meta') {
         const httpEquiv = (element.getAttribute('http-equiv') || '').toLowerCase();
         const metaName = (element.getAttribute('name') || '').toLowerCase();
-        const allowedNames = new Set(['viewport', 'format-detection', 'color-scheme', 'supported-color-schemes']);
+        const allowedNames = new Set(['viewport', 'format-detection', 'color-scheme', 'supported-color-schemes', 'x-apple-disable-message-reformatting']);
         const allowed =
           name === 'charset' ||
           (name === 'name' && allowedNames.has(metaName)) ||
@@ -262,6 +297,29 @@ export function sanitizeEmailHtml(html: unknown): string {
   const doc = new DOMParser().parseFromString(source, 'text/html');
   sanitizeDocument(doc, ALLOWED_EMAIL_TAGS, true);
   return `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`;
+}
+
+/** Sanitizes an e-mail body fragment (custom HTML block): same policy as a full e-mail, no <style>. */
+export function sanitizeEmailFragment(html: unknown): string {
+  const source = String(html ?? '');
+  if (!source.trim()) return '';
+  if (typeof DOMParser === 'undefined') return escapeHtml(source);
+  const doc = new DOMParser().parseFromString(source, 'text/html');
+  doc.querySelectorAll('style,title,meta').forEach((el) => el.remove());
+  sanitizeElements(Array.from(doc.body.querySelectorAll('*')), ALLOWED_EMAIL_TAGS, false);
+  return doc.body.innerHTML.trim();
+}
+
+/** Makes imported CSS safe to place inside a <style> element. */
+export function sanitizeCss(css: unknown): string {
+  return String(css ?? '')
+    .replace(/<\/?[a-z!][^>]*>?/gi, '')
+    .replace(/@import[^;]+;?/gi, '')
+    .replace(/expression\s*\([^)]*\)/gi, '')
+    .replace(/behavior\s*:[^;}]+;?/gi, '')
+    .replace(/-moz-binding\s*:[^;}]+;?/gi, '')
+    .replace(/url\s*\(\s*(['"]?)\s*(?:javascript:|vbscript:|data:)[^)]*\)/gi, 'none')
+    .trim();
 }
 
 const ALLOWED_IMPORT_TAGS = new Set([

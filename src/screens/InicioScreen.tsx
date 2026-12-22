@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Blocks, BookOpen, FileCode2, FileText, Layers3, LoaderCircle, RefreshCw, Sparkles } from 'lucide-react';
-import type { Screen, TransitionType } from '../types';
+import { ArrowRight, Blocks, BookOpen, FileCode2, FileText, Layers3, RefreshCw, Sparkles } from 'lucide-react';
+import { DraftsSection } from '../components/DraftsSection';
 import { listSavedTemplates, type TemplateDocument } from '../utils/templateStore';
 
 interface InicioScreenProps {
-  onNavigate: (screen: Screen, transition?: TransitionType) => void;
+  onNewEmail: () => void;
+  onOpenDraft: (documentId: string) => void;
   onOpenLibrary: () => void;
   onSelectLibraryTemplate: (template: TemplateDocument) => void;
 }
@@ -15,7 +16,7 @@ function formatUpdatedAt(value: string): string {
   return `Atualizado em ${date.toLocaleDateString('pt-BR')}`;
 }
 
-export const InicioScreen: React.FC<InicioScreenProps> = ({ onNavigate, onOpenLibrary, onSelectLibraryTemplate }) => {
+export const InicioScreen: React.FC<InicioScreenProps> = ({ onNewEmail, onOpenDraft, onOpenLibrary, onSelectLibraryTemplate }) => {
   const [recentTemplates, setRecentTemplates] = useState<TemplateDocument[]>([]);
   const [isLoadingRecent, setIsLoadingRecent] = useState(true);
   const [recentLoadError, setRecentLoadError] = useState<string | null>(null);
@@ -58,21 +59,23 @@ export const InicioScreen: React.FC<InicioScreenProps> = ({ onNavigate, onOpenLi
         <section aria-label="Ações principais">
           <button
             type="button"
-            onClick={() => onNavigate('gerador_pro', 'push')}
+            onClick={onNewEmail}
             className="group flex min-h-48 w-full flex-col rounded-2xl border border-blue-700 bg-blue-700 p-6 text-left text-white transition-all hover:-translate-y-0.5 hover:bg-blue-800 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 md:p-7"
           >
             <span className="mb-5 flex h-11 w-11 items-center justify-center rounded-xl bg-white/15 text-white">
               <Blocks size={23} />
             </span>
-            <span className="text-xl font-bold">Criar ou editar e-mail</span>
+            <span className="text-xl font-bold">Criar novo e-mail</span>
             <span className="mt-2 max-w-2xl text-sm leading-6 text-blue-100">
-              Monte seu e-mail com blocos, abra um e-mail salvo ou importe um HTML existente. Sem precisar escrever código.
+              Comece por um modelo pronto, monte com blocos ou importe um HTML existente. Sem precisar escrever código.
             </span>
             <span className="mt-auto flex items-center gap-2 pt-6 text-xs font-semibold text-white">
               Abrir o editor <ArrowRight size={15} className="transition-transform group-hover:translate-x-1" />
             </span>
           </button>
         </section>
+
+        <DraftsSection onOpen={onOpenDraft} />
 
         <section className="mt-4" aria-label="Biblioteca compartilhada">
           <button

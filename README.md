@@ -3,12 +3,12 @@
 Aplicação para criar, importar, editar, organizar e exportar e-mails usando blocos visuais.
 
 ## Telas
-- **Início:** abre o editor, dá acesso à Biblioteca e mostra os três modelos públicos atualizados mais recentemente.
-- **Editor:** blocos arrastáveis, edição de texto diretamente no e-mail, imagens, botões, desfazer/refazer, prévia responsiva, importação e exportação de HTML.
+- **Início:** cria um e-mail novo, lista os rascunhos da conta ("Continuar de onde parou"), dá acesso à Biblioteca e mostra os três modelos públicos atualizados mais recentemente.
+- **Editor:** modelos iniciais, blocos arrastáveis para dentro do e-mail, edição de texto diretamente nele, desfazer/refazer, prévia de computador, celular e modo escuro, importação e exportação de HTML. Funciona também no celular.
 - **Biblioteca de modelos:** catálogo compartilhado de modelos públicos, com cópia independente para uso e permissões de edição por proprietário/administrador.
 
 ## Persistência online
-- O **rascunho atual** é salvo automaticamente no Supabase após uma breve pausa na edição. Cada aba do editor tem um rascunho separado, privado para a conta autenticada, para que edições simultâneas não se sobrescrevam. Ao abrir uma nova sessão, ela começa como uma cópia do rascunho mais recente da conta; ao recarregar a mesma aba, continua no rascunho daquela sessão.
+- O **rascunho atual** é salvo automaticamente no Supabase após uma breve pausa na edição. Cada aba do editor tem um rascunho separado, privado para a conta autenticada, para que edições simultâneas não se sobrescrevam. Abrir **Editor** no menu em uma nova sessão começa por uma cópia do rascunho mais recente da conta; **Criar novo e-mail** começa do zero; ao recarregar a mesma aba, o editor continua no último e-mail aberto nela. Um e-mail vazio não gera rascunho, e uma gravação que falhou por falta de conexão é refeita sozinha.
 - **Salvar template** publica o modelo na biblioteca compartilhada ou atualiza o modelo existente se o usuário for seu dono ou administrador.
 - **Usar modelo** cria uma cópia independente; não altera o original.
 - O histórico é registrado no banco quando um modelo é publicado ou seu conteúdo/metadados são alterados.
@@ -38,14 +38,18 @@ A tabela de administradores não permite que usuários autenticados adicionem a 
 **Importante:** a migração do banco precisa ser aplicada no projeto Supabase real antes de testar os fluxos da biblioteca. Este pacote inclui a migração, mas não aplica alterações remotamente ao seu projeto.
 
 ## Importar HTML
-A importação analisa o conteúdo antes de substituir o e-mail atual e mostra uma estimativa de palavras preservadas, imagens, links e blocos gerados. O conteúdo textual pode ser aproveitado mesmo quando colunas, bordas, espaçamentos e outros detalhes visuais precisam ser simplificados na conversão para blocos.
+A janela de importação mostra o original e o resultado lado a lado, com a contagem de texto, imagens e links aproveitados, e oferece dois modos:
+- **Converter em blocos editáveis:** tudo fica editável; layouts muito elaborados são simplificados. Assunto, preheader, largura e cores da página e do conteúdo também são importados.
+- **Manter o design original:** o HTML inteiro entra em um bloco "HTML livre", sem mudar o visual. O botão "Converter em blocos editáveis" desse bloco faz a conversão depois.
+
+Limites conhecidos da conversão: texto sobre foto vira imagem seguida de texto; colunas com vários itens empilhados viram blocos em sequência; colunas invertidas (`dir="rtl"`) seguem a ordem do código. Nesses casos, use o segundo modo.
 
 O importador (`src/utils/htmlParser.ts`) percorre o documento até as folhas de conteúdo, inclusive texto solto entre elementos, e só aplica heurísticas de classificação a contêineres pequenos:
 - **Reconhece:** títulos e subtítulos (por tag ou tamanho de fonte), parágrafos com negrito, itálico, cores e links, listas, imagens com link, botões (inclusive o padrão de tabela "bulletproof"), banners coloridos com título, cupons (borda tracejada ou classe `cupom`/`coupon`), divisores, redes sociais (inclusive linhas só com ícones) e rodapés.
 - **Estilos:** resolve CSS inline, atributos legados (`bgcolor`, `align`, `<font>`), regras de `<style>` com qualquer seletor (`.mcnTextContent p`, `#hero h1`, `td > a.btn`) respeitando a especificidade, herança e unidades (`px`, `pt`, `em`, `rem`, `%`). Media queries com condição (celular, modo escuro) e estados como `:hover` são ignorados.
 - **Imagens de fundo:** um banner com foto de fundo (`background-image` ou atributo `background`) vira um bloco de imagem seguido do texto e do botão que ficavam sobre ela. Texturas de fundo da página inteira não são importadas, e a análise de importação as conta como imagens não reconhecidas.
 - **Variáveis de outras plataformas:** nome e e-mail do Mailchimp (`*|FNAME|*`), Brevo/HubSpot/RD (`{{ contact.FIRSTNAME }}`), Salesforce (`%%first_name%%`), ActiveCampaign (`%FIRSTNAME%`) e Mautic viram `{{nome}}` e `{{email}}`. As que não têm equivalente (por exemplo `*|UNSUB|*`) aparecem como erro na revisão de exportação.
-- **Descarta:** conteúdo oculto (preheaders com `display:none`), pixels de rastreamento, células espaçadoras e o fundo da página/cartão.
+- **Descarta:** conteúdo oculto, pixels de rastreamento e células espaçadoras.
 - **E-mails do próprio R9:** HTML gerado pelo editor (preview ou exportação) é reconstruído bloco a bloco, preservando IDs e propriedades.
 
 Os testes em `tests/htmlParser.test.ts` documentam cada caso suportado.
@@ -57,18 +61,25 @@ Aplique também `supabase/migrations/202611130001_validate_mailer_blocks.sql`, q
 
 ## Recursos de edição
 
-- **Assunto e texto de pré-visualização (preheader):** com nenhum bloco selecionado, o painel da direita mostra o assunto e o preheader. O preheader é exportado como texto oculto no topo do e-mail e é lido de volta ao importar um HTML.
-- **Revisão antes de exportar** (`src/utils/emailChecklist.ts`): a janela de exportação abre numa lista de problemas que chegariam ao destinatário. A lista cobre e-mail sem assunto ou preheader, botões sem link ou com link de exemplo, imagens sem hospedagem ou sem descrição, variáveis desconhecidas (`{{empresa}}`), texto com pouco contraste, falta de rodapé e HTML acima de 102 KB (o Gmail corta). Clicar em "Corrigir" seleciona o bloco com problema.
-- **Colunas:** bloco com 2 ou 3 itens lado a lado (imagem, texto e botão por coluna). No celular as colunas ficam empilhadas. O importador reconhece grades de produtos (linhas de tabela com 2–3 células que tenham imagem ou botão).
-- **Kit da marca:** cores de cabeçalho, botões, títulos e textos, fonte, logo, site, redes e rodapé padrão. Os blocos novos já nascem com o kit, e "Salvar e aplicar neste e-mail" recolore o e-mail atual (dá para desfazer com Ctrl+Z). Fica no menu Biblioteca e no painel de configurações do e-mail.
-- **Meus blocos:** o ícone de marcador no painel de um bloco salva esse bloco para reutilizar. Os blocos salvos aparecem no topo de "Adicionar bloco".
-- **Modo escuro na visualização:** a visualização em tela cheia simula como Gmail e Outlook escurecem o e-mail (fundos claros ficam escuros, textos escuros ficam claros, imagens não mudam).
+- **Assunto e texto de pré-visualização (preheader):** com nenhum bloco selecionado, o painel da direita mostra o assunto, o preheader, as cores e a largura do e-mail. O preheader é exportado como texto oculto no topo do e-mail e é lido de volta ao importar um HTML.
+- **Revisão antes de exportar** (`src/utils/emailChecklist.ts`): a janela de exportação abre numa lista de problemas que chegariam ao destinatário. A lista cobre rodapé sem instrução de descadastro, e-mail só com imagens, e-mail sem assunto ou preheader, botões sem link ou com link de exemplo, imagens sem hospedagem ou sem descrição, variáveis desconhecidas (`{{empresa}}`), texto com pouco contraste, falta de rodapé e HTML acima de 102 KB (o Gmail corta). Clicar em "Corrigir" seleciona o bloco com problema.
+- **Colunas:** bloco com 2 a 4 itens lado a lado (imagem, texto e botão por coluna). No celular as colunas ficam empilhadas. O importador reconhece grades de produtos (linhas de tabela com 2–4 células que tenham imagem ou botão).
+- **Kit da marca:** cores de cabeçalho, botões, títulos e textos, fonte, logo, site, redes e rodapé padrão. Os blocos novos já nascem com o kit, e "Salvar e aplicar neste e-mail" recolore o e-mail atual (dá para desfazer com Ctrl+Z). Fica no menu Arquivo e no painel de configurações do e-mail.
+- **Meus blocos:** o ícone de marcador no painel de um bloco salva esse bloco para reutilizar. Os blocos salvos aparecem no fim da lista "Adicionar".
+- **Modo escuro na visualização:** a visualização simula como Gmail e Outlook escurecem o e-mail (fundos claros ficam escuros, textos escuros ficam claros, imagens não mudam).
+
+- **Espaço, HTML livre e visibilidade:** há blocos de espaço e de HTML próprio, e todo bloco tem espaçamento ajustável e a opção "Esconder no celular".
+- **Atalhos:** `Ctrl+Z` desfaz, `Ctrl+Y` ou `Ctrl+Shift+Z` refaz, `Ctrl+D` duplica, `Delete` exclui o bloco selecionado, `Ctrl+S` publica na biblioteca, `Esc` encerra a edição.
 
 O kit da marca e Meus blocos são **por usuário** e precisam da migração `supabase/migrations/202611130002_brand_kit_and_saved_blocks.sql`. Sem ela, o editor continua funcionando com o kit padrão e mostra um aviso.
 
 ## Qualidade do HTML exportado
 
-- **Outlook para Windows:** os botões são exportados também em VML (`v:roundrect`), então aparecem com cantos arredondados e área de clique correta no Outlook, que ignora padding e border-radius em links.
+- **Um único renderizador** (`src/utils/blockRenderer.ts`): o canvas, a visualização e a exportação usam o mesmo código, então o que se vê é o que sai.
+- **Botões:** cada botão é uma tabela com a cor na célula (`bgcolor`) e um único `<a>` dentro. Isso funciona no Gmail, no Apple Mail e no Outlook clássico do Windows (nele, com cantos retos). O texto de um botão nunca contém links: `healButton` (`src/utils/blockNormalizer.ts`) conserta ao abrir os e-mails antigos em que um link foi inserido dentro do rótulo.
+- **Links:** endereços sem `https://` são completados; um endereço inválido é avisado no campo em vez de sumir.
+- **Estrutura:** só tabelas com `role="presentation"`, espaçamento em `<td>` e CSS inline, com largura fixa para o Outlook por comentário condicional.
+- **Formatos de saída:** copiar ou baixar o HTML, copiar o e-mail montado para colar no Gmail, baixar `.eml` (abre como mensagem nova no Outlook e no Apple Mail) e "HTML enxuto", sem os atributos que o editor usa para reimportar bloco a bloco.
 - **Texto puro:** a aba "Texto puro" da exportação gera a versão `text/plain` do e-mail, com os links por extenso. Cole-a no disparador se ele tiver esse campo.
 - **Imagens otimizadas no envio:** as imagens são redimensionadas para no máximo 1200 px. Fotos e imagens sem transparência viram JPEG comprimido até cerca de 300 KB (WEBP também é convertido, porque o Outlook não o exibe). Imagens com transparência continuam PNG, e GIFs animados não são alterados. Arquivos de até 15 MB são aceitos, porque são comprimidos antes do limite de 5 MB do upload.
 
