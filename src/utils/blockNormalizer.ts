@@ -1,15 +1,28 @@
 import type { BlockType, ColumnCell, EmailBlock } from '../types';
+import { sanitizeUrl, splitButtonLabel } from './security';
 
 const BLOCK_TYPES: ReadonlySet<BlockType> = new Set<BlockType>([
   'header', 'header_text', 'header_image', 'title', 'subtitle', 'text',
-  'button', 'image', 'coupon', 'divider', 'social', 'footer', 'columns',
+  'button', 'image', 'coupon', 'divider', 'social', 'footer', 'columns', 'spacer', 'html',
 ]);
 
 const COLUMN_STRING_KEYS = ['imageUrl', 'imageAlt', 'imageLink', 'text', 'buttonLabel', 'buttonUrl'] as const;
 export const MIN_COLUMNS = 2;
-export const MAX_COLUMNS = 3;
+export const MAX_COLUMNS = 4;
 
-/** Coerces the cells of a "columns" block: always 2 or 3 plain-string cells. */
+/**
+ * Repairs buttons saved with a link inside the label ("button turned into a link").
+ * The address the person typed for that link is where the button was meant to go,
+ * so it replaces the button's own one.
+ */
+function healButton(target: { buttonLabel?: string; buttonUrl?: string }): void {
+  if (!target.buttonLabel) return;
+  const { label, href } = splitButtonLabel(target.buttonLabel);
+  target.buttonLabel = label;
+  if (href && sanitizeUrl(href, 'href')) target.buttonUrl = href;
+}
+
+/** Coerces the cells of a "columns" block: always 2 to 4 plain-string cells. */
 export function normalizeColumns(raw: unknown): ColumnCell[] {
   const source = Array.isArray(raw) ? raw.slice(0, MAX_COLUMNS) : [];
   const cells: ColumnCell[] = source.map((item) => {
@@ -19,6 +32,9 @@ export function normalizeColumns(raw: unknown): ColumnCell[] {
         const value = (item as Record<string, unknown>)[key];
         if (typeof value === 'string') cell[key] = value.slice(0, 10_000);
       }
+      const width = Number((item as Record<string, unknown>).imageWidthPx);
+      if (Number.isFinite(width) && width > 0) cell.imageWidthPx = Math.round(Math.max(16, Math.min(700, width)));
+      healButton(cell);
     }
     return cell;
   });
@@ -29,22 +45,32 @@ export function normalizeColumns(raw: unknown): ColumnCell[] {
 const STRING_KEYS = [
   'text', 'headerTitle', 'headerSubtitle', 'buttonLabel', 'buttonUrl', 'imageUrl', 'imageAlt',
   'imageLink', 'imageCaption', 'couponCode', 'couponDiscount', 'couponTitle', 'couponExpiry',
-  'instagramUrl', 'whatsappUrl', 'linkedinUrl', 'facebookUrl', 'websiteUrl', 'footerText',
+  'instagramUrl', 'whatsappUrl', 'linkedinUrl', 'facebookUrl', 'websiteUrl', 'youtubeUrl', 'tiktokUrl', 'twitterUrl', 'footerText',
 ] as const;
 
 const COLOR_KEYS = [
   'textColor', 'bgColor', 'headerBgColor', 'headerTextColor', 'headerSubtitleColor',
   'buttonBgColor', 'buttonTextColor', 'couponBgColor', 'couponBorderColor', 'dividerColor',
   'footerBgColor', 'footerTextColor',
+  'buttonBorderColor', 'socialColor',
 ] as const;
 
-const BOOLEAN_KEYS = ['isBold', 'isItalic', 'isUnderline', 'isStrikethrough'] as const;
+const BOOLEAN_KEYS = ['isBold', 'isItalic', 'isUnderline', 'isStrikethrough', 'hideOnMobile'] as const;
 
-const NUMBER_RANGES = {
+export const NUMBER_RANGES = {
   fontSizePx: [8, 72],
   headerSubtitleSizePx: [8, 72],
   imageWidthPx: [80, 1200],
   dividerHeight: [1, 20],
+  imageRadius: [0, 60],
+  buttonRadius: [0, 60],
+  buttonBorderWidth: [0, 8],
+  buttonPaddingY: [4, 40],
+  buttonPaddingX: [8, 100],
+  spacerHeight: [4, 200],
+  paddingTop: [0, 120],
+  paddingBottom: [0, 120],
+  paddingX: [0, 120],
 } as const;
 
 const ENUMS = {
@@ -53,9 +79,12 @@ const ENUMS = {
   textTransform: ['none', 'uppercase', 'lowercase', 'capitalize'],
   buttonWidth: ['full', 'auto'],
   dividerStyle: ['solid', 'dashed', 'dotted'],
+  columnRatio: ['equal', '1-2', '2-1'],
+  socialStyle: ['text', 'pill'],
 } as const;
 
 const MAX_TEXT_LENGTH = 50_000;
+const MAX_HTML_LENGTH = 400_000;
 
 export function isSafeCssColor(value: unknown): value is string {
   if (typeof value !== 'string') return false;
@@ -78,7 +107,7 @@ function normalizeLineHeight(value: unknown): string | undefined {
 }
 
 let generatedIdCounter = 0;
-function generateBlockId(): string {
+export function generateBlockId(): string {
   generatedIdCounter += 1;
   return `block-${Date.now().toString(36)}-${generatedIdCounter}`;
 }
@@ -125,6 +154,11 @@ export function normalizeBlock(raw: unknown): EmailBlock | null {
   if (fontFamily) block.fontFamily = fontFamily;
   const lineHeight = normalizeLineHeight(source.lineHeight);
   if (lineHeight) block.lineHeight = lineHeight;
+  if (type === 'html') {
+    block.html = typeof source.html === 'string' ? source.html.slice(0, MAX_HTML_LENGTH) : '';
+    if (typeof source.htmlCss === 'string' && source.htmlCss) block.htmlCss = source.htmlCss.slice(0, MAX_TEXT_LENGTH);
+  }
+  if (type === 'button') healButton(block);
   if (type === 'columns') block.columns = normalizeColumns(source.columns);
 
   return block;

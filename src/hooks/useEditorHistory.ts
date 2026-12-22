@@ -1,69 +1,54 @@
 import { useCallback, useRef, useState } from 'react';
-import type { EmailBlock } from '../types';
 
-const MAX_HISTORY = 50;
+const MAX_HISTORY = 100;
+/** Edits of the same field closer than this are one undo step. */
+const COALESCE_MS = 1500;
 
-export function useEditorHistory(initialBlocks: EmailBlock[]) {
-  const [history, setHistory] = useState<EmailBlock[][]>([initialBlocks]);
-  const [historyIndex, setHistoryIndex] = useState(0);
-  const historyRef = useRef<EmailBlock[][]>([initialBlocks]);
-  const historyIndexRef = useRef(0);
-  const lastPushWasCoalescedRef = useRef(false);
+export function useEditorHistory<T>(initial: T) {
+  const historyRef = useRef<T[]>([initial]);
+  const indexRef = useRef(0);
+  const lastRef = useRef<{ key: string; at: number } | null>(null);
+  const [state, setState] = useState({ canUndo: false, canRedo: false });
 
-  const push = useCallback((newBlocks: EmailBlock[], options?: { coalesce?: boolean }) => {
-    const coalesce = options?.coalesce === true;
-    const current = historyRef.current.slice(0, historyIndexRef.current + 1);
-
-    // Continuous text editing should occupy one undo step instead of one
-    // history entry per keystroke. The first edit creates a new snapshot;
-    // subsequent coalesced edits replace that snapshot until a normal action
-    // (toolbar, block operation, import, etc.) is pushed.
-    const isCoalescingExistingEdit = coalesce && lastPushWasCoalescedRef.current && current.length > 1;
-    const next = isCoalescingExistingEdit
-      ? [...current.slice(0, -1), newBlocks].slice(-MAX_HISTORY)
-      : [...current, newBlocks].slice(-MAX_HISTORY);
-    lastPushWasCoalescedRef.current = coalesce;
-    const nextIndex = next.length - 1;
-    historyRef.current = next;
-    historyIndexRef.current = nextIndex;
-    setHistory(next);
-    setHistoryIndex(nextIndex);
+  const sync = useCallback(() => {
+    const canUndo = indexRef.current > 0;
+    const canRedo = indexRef.current < historyRef.current.length - 1;
+    setState((prev) => (prev.canUndo === canUndo && prev.canRedo === canRedo ? prev : { canUndo, canRedo }));
   }, []);
 
-  const undo = useCallback(() => {
-    const index = historyIndexRef.current;
-    if (index <= 0) return null;
-    const nextIndex = index - 1;
-    historyIndexRef.current = nextIndex;
-    lastPushWasCoalescedRef.current = false;
-    setHistoryIndex(nextIndex);
-    return historyRef.current[nextIndex];
-  }, []);
+  /**
+   * `key` identifies what is being edited (block + field): typing a sentence or dragging a
+   * color picker is one undo step, while moving on to another field starts a new one.
+   */
+  const push = useCallback((snapshot: T, key?: string) => {
+    const now = Date.now();
+    const last = lastRef.current;
+    const merges = Boolean(key && last && last.key === key && now - last.at < COALESCE_MS);
+    const past = historyRef.current.slice(0, indexRef.current + (merges ? 0 : 1));
+    historyRef.current = [...past, snapshot].slice(-MAX_HISTORY);
+    indexRef.current = historyRef.current.length - 1;
+    lastRef.current = key ? { key, at: now } : null;
+    sync();
+  }, [sync]);
 
-  const reset = useCallback((newBlocks: EmailBlock[]) => {
-    historyRef.current = [newBlocks];
-    historyIndexRef.current = 0;
-    lastPushWasCoalescedRef.current = false;
-    setHistory([newBlocks]);
-    setHistoryIndex(0);
-  }, []);
+  const go = useCallback((step: 1 | -1) => {
+    const next = indexRef.current + step;
+    if (next < 0 || next >= historyRef.current.length) return null;
+    indexRef.current = next;
+    lastRef.current = null;
+    sync();
+    return historyRef.current[next];
+  }, [sync]);
 
-  const redo = useCallback(() => {
-    const index = historyIndexRef.current;
-    if (index >= historyRef.current.length - 1) return null;
-    const nextIndex = index + 1;
-    historyIndexRef.current = nextIndex;
-    lastPushWasCoalescedRef.current = false;
-    setHistoryIndex(nextIndex);
-    return historyRef.current[nextIndex];
-  }, []);
+  const undo = useCallback(() => go(-1), [go]);
+  const redo = useCallback(() => go(1), [go]);
 
-  return {
-    push,
-    undo,
-    redo,
-    reset,
-    canUndo: historyIndex > 0,
-    canRedo: historyIndex < history.length - 1,
-  };
+  const reset = useCallback((snapshot: T) => {
+    historyRef.current = [snapshot];
+    indexRef.current = 0;
+    lastRef.current = null;
+    sync();
+  }, [sync]);
+
+  return { push, undo, redo, reset, ...state };
 }

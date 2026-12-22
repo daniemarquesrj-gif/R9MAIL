@@ -84,7 +84,7 @@ describe('HTML importer: formatting fidelity', () => {
   it('keeps quoted font names valid', () => {
     const [block] = parseHtmlToBlocks(`<p style='font-family: "Segoe UI", Arial'>Fonte</p>`);
     expect(block.fontFamily).toBe("'Segoe UI', Arial");
-    expect(compileBlocksToHtml([block])).toContain("font-family: 'Segoe UI', Arial;");
+    expect(compileBlocksToHtml([block])).toContain("font-family:'Segoe UI', Arial;");
   });
 
   it('does not apply the page background color to every block', () => {

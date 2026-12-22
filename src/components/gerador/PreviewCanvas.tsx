@@ -1,799 +1,488 @@
-import React, { useState, useEffect, useRef, useImperativeHandle, forwardRef, useCallback, useMemo } from 'react';
-import { EmailBlock, BlockType } from '../../types';
-import { generateSingleBlockHtml } from '../../utils/compiler';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ZoomIn,
-  ZoomOut,
-  Maximize2,
-  ChevronUp,
-  ChevronDown,
-  Copy,
-  Trash2,
-  X,
-  Plus,
-  Sparkles,
-  LayoutTemplate,
+  Bold, ChevronDown, ChevronUp, Copy, Eraser, GripVertical, Italic, Link2, Maximize2, Plus, SlidersHorizontal, Strikethrough, Trash2, Underline, ZoomIn, ZoomOut,
 } from 'lucide-react';
+import { normalizeLinkValue } from '../../data/blockProperties';
+import { BLOCK_NAMES } from '../../data/blockNames';
+import type { EmailBlock, EmailData } from '../../types';
+import { getRenderSettings } from '../../utils/blockRenderer';
+import { compileBlocksToHtml, generateSingleBlockHtml } from '../../utils/compiler';
+import { plainTextToHtml } from '../RichTextEditor';
+import { DRAG_MOVE } from './BlockPalette';
 
 export interface PreviewCanvasHandle {
+  /** Ends the text edit in progress; the value is already in the blocks. */
   commitInlineEdit: () => void;
 }
 
-export interface PreviewCanvasProps {
-  compiledHtml: string;
+interface PreviewCanvasProps {
   blocks: EmailBlock[];
+  emailData: EmailData;
   selectedBlockId: string | null;
-  setSelectedBlockId: (id: string | null) => void;
-  onInlineBlockEdit: (blockId: string, field: keyof EmailBlock, value: string) => void;
-  onInlineBlockDraft: (blockId: string, field: keyof EmailBlock, value: string) => void;
-  onSaveRequested?: () => void;
-  previewDevice: 'desktop' | 'mobile';
-  iframeHeight: number;
-  onExpand: () => void;
-  handleIframeLoad: () => void;
-  iframeRef: React.RefObject<HTMLIFrameElement | null>;
-  onMoveUp: (index: number) => void;
-  onMoveDown: (index: number) => void;
-  onDuplicate: (block: EmailBlock) => void;
+  onSelect: (id: string | null) => void;
+  /** `field` is a block property or "columns.<index>.<property>". */
+  onInlineEdit: (blockId: string, field: string, value: string) => void;
+  device: 'desktop' | 'mobile';
+  /** Moves a block to a position, counted before it is taken out of its place. */
+  onMove: (id: string, index: number) => void;
+  onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
-  onAddBlock: (type: BlockType) => void;
-  onOpenTemplates: () => void;
-  onOpenBlockSelector: () => void;
+  /** Inserts what was dragged from the palette. */
+  onDropPayload: (payload: string, index: number) => void;
+  /** Opens the block picker to insert at a position. */
+  onRequestAdd: (index: number) => void;
+  onExpand: () => void;
+  /** Keys pressed inside the e-mail, which lives in its own document. */
+  onShortcut: (event: KeyboardEvent) => void;
+  /** Small screens: opens the properties drawer. */
+  onOpenProperties: () => void;
+  /** Shown while there are no blocks. */
+  emptyState: React.ReactNode;
 }
 
-export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>(({
-  compiledHtml,
-  blocks,
-  selectedBlockId,
-  setSelectedBlockId,
-  onInlineBlockEdit,
-  onInlineBlockDraft,
-  onSaveRequested,
-  previewDevice,
-  iframeHeight,
-  onExpand,
-  handleIframeLoad,
-  iframeRef,
-  onMoveUp,
-  onMoveDown,
-  onDuplicate,
-  onDelete,
-  onAddBlock,
-  onOpenTemplates,
-  onOpenBlockSelector,
-}, ref) => {
-  const [zoomLevel, setZoomLevel] = useState<number>(100);
-  const [isDragOver, setIsDragOver] = useState<boolean>(false);
-  const [toolbarPosition, setToolbarPosition] = useState<{ top: number; left: number }>({ top: 56, left: 16 });
-  const [inlineFormatToolbar, setInlineFormatToolbar] = useState<{ top: number; left: number; visible: boolean }>({ top: 0, left: 0, visible: false });
-  const canvasRootRef = useRef<HTMLDivElement | null>(null);
+interface Box { top: number; left: number; width: number; height: number }
+
+/** Page area on each side of the card. */
+const PAGE_MARGIN = 20;
+
+const CANVAS_STYLES = `
+[data-r9-top]{cursor:pointer;}
+[data-r9-top]:hover{outline:1px dashed #818cf8;outline-offset:-1px;}
+[data-r9-top].r9-selected{outline:2px solid #4f46e5;outline-offset:-2px;}
+[data-r9-top].r9-selected [data-inline-edit]{cursor:text;}
+[contenteditable="true"]{outline:2px solid #6366f1 !important;outline-offset:2px;cursor:text !important;}
+`;
+
+const SINGLE_LINE = /^(?:headerSubtitle|buttonLabel|imageCaption|coupon\w+|columns\.\d+\.buttonLabel)$/;
+const PLAIN = /^(?:imageCaption|coupon\w+)$/;
+const isButtonField = (field: string) => /buttonLabel$/.test(field);
+
+export const PreviewCanvas = forwardRef<PreviewCanvasHandle, PreviewCanvasProps>((props, ref) => {
+  const { blocks, emailData, selectedBlockId, device } = props;
+  // Listeners inside the iframe are attached once; they read the current props from here.
+  const latest = useRef(props);
+  latest.current = props;
+
   const workspaceRef = useRef<HTMLDivElement | null>(null);
-  const floatingToolbarRef = useRef<HTMLDivElement | null>(null);
-  const inlineFormatToolbarRef = useRef<HTMLDivElement | null>(null);
-  const inlineSelectionRef = useRef<{ range: Range; blockId: string; field: keyof EmailBlock; element: HTMLElement } | null>(null);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const renderedRef = useRef(new Map<string, string>());
+  const editingRef = useRef<{ blockId: string; field: string; element: HTMLElement } | null>(null);
+  const selectionRef = useRef<Range | null>(null);
+  const observerRef = useRef<ResizeObserver | null>(null);
 
-  // Stable references for callbacks to prevent stale closure bugs in iframe event handlers
-  const onInlineBlockEditRef = useRef(onInlineBlockEdit);
-  onInlineBlockEditRef.current = onInlineBlockEdit;
-  const onInlineBlockDraftRef = useRef(onInlineBlockDraft);
-  onInlineBlockDraftRef.current = onInlineBlockDraft;
-  const onSaveRequestedRef = useRef(onSaveRequested);
-  onSaveRequestedRef.current = onSaveRequested;
-  const setSelectedBlockIdRef = useRef(setSelectedBlockId);
-  setSelectedBlockIdRef.current = setSelectedBlockId;
+  const [height, setHeight] = useState(400);
+  const [zoom, setZoom] = useState<number | null>(null);
+  const [available, setAvailable] = useState(0);
+  const [box, setBox] = useState<Box | null>(null);
+  const [dropY, setDropY] = useState<number | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [format, setFormat] = useState<{ top: number; left: number; canLink: boolean } | null>(null);
+  const [linkDraft, setLinkDraft] = useState<string | null>(null);
 
-  // Active inline editing tracking
-  const activeInlineEditorRef = useRef<{
-    blockId: string;
-    field: keyof EmailBlock;
-    element: HTMLElement;
-  } | null>(null);
-  const debounceTimerRef = useRef<number | null>(null);
+  const settings = getRenderSettings(emailData);
+  const width = device === 'mobile' ? 375 : settings.contentWidth + PAGE_MARGIN * 2;
+  const fit = available ? Math.min(1, available / width) : 1;
+  const scale = zoom ?? fit;
 
-  const readInlineEditValue = (element: HTMLElement, field: keyof EmailBlock): string => {
-    const isRich = field === 'text' || field === 'headerTitle' || field === 'headerSubtitle' || field === 'footerText' || field === 'buttonLabel'
-      || /^columns\.\d+\.(text|buttonLabel)$/.test(String(field));
-    return isRich ? element.innerHTML : element.innerText || element.textContent || '';
+  // The document is reloaded only when something outside the blocks changes, so typing,
+  // moving and restyling never blink or lose the cursor.
+  const shellKey = JSON.stringify([settings, blocks.length === 1 && blocks[0].type === 'html', blocks.map((b) => b.htmlCss || '').join(''), blocks.length === 0]);
+  const srcDoc = useMemo(() => compileBlocksToHtml(blocks, emailData), [shellKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const frameDoc = () => frameRef.current?.contentDocument || null;
+
+  const container = (doc: Document): Element | null =>
+    doc.querySelector('.r9-page .r9-card > tbody > tr > td') || doc.querySelector('[role="article"]');
+
+  const blockNode = (id: string): HTMLElement | null => {
+    const doc = frameDoc();
+    const root = doc && container(doc);
+    return root ? (Array.from(root.children) as HTMLElement[]).find((node) => node.dataset.r9Top === id) || null : null;
   };
 
-  const commitCurrentInlineEdit = useCallback(() => {
-    if (debounceTimerRef.current !== null) {
-      window.clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
+  /** The block around an element. Imported HTML may carry markers of its own, hence `data-r9-top`. */
+  const blockIdAt = (target: EventTarget | null): string | null =>
+    (target as Element | null)?.closest?.('[data-r9-top]')?.getAttribute('data-r9-top') || null;
 
-    const active = activeInlineEditorRef.current;
-    if (!active || !active.element) {
-      activeInlineEditorRef.current = null;
-      return;
-    }
-
-    const { blockId, field, element } = active;
-    const value = readInlineEditValue(element, field);
-    onInlineBlockEditRef.current(blockId, field, value);
-
-    element.contentEditable = 'false';
-    delete element.dataset.r9Editing;
-    element.title = 'Duplo clique para editar';
-    activeInlineEditorRef.current = null;
-    setInlineFormatToolbar((prev) => ({ ...prev, visible: false }));
+  const measure = useCallback(() => {
+    const id = latest.current.selectedBlockId;
+    const node = id ? blockNode(id) : null;
+    const rect = node?.getBoundingClientRect();
+    setBox((prev) => {
+      if (!rect) return null;
+      const next = { top: rect.top, left: rect.left, width: rect.width, height: rect.height };
+      return prev && prev.top === next.top && prev.left === next.left && prev.width === next.width && prev.height === next.height ? prev : next;
+    });
+    const article = frameDoc()?.querySelector('[role="article"]');
+    if (article) setHeight(Math.max(160, Math.min(30000, Math.ceil(article.getBoundingClientRect().height))));
   }, []);
 
-  // Expose imperative handle so parent (GeradorProScreen) can flush anytime
-  useImperativeHandle(ref, () => ({
-    commitInlineEdit: commitCurrentInlineEdit,
-  }), [commitCurrentInlineEdit]);
-
-  // Keep srcDoc stable unless the structure of blocks or preview device changes.
-  // This prevents the iframe from reloading when block contents change,
-  // ensuring the user's cursor / caret is NEVER destroyed during typing.
-  const structureKey = useMemo(() => {
-    return blocks.map((b) => `${b.id}:${b.type}`).join('|') + `:${previewDevice}`;
-  }, [blocks, previewDevice]);
-
-  const [currentSrcDoc, setCurrentSrcDoc] = useState(compiledHtml);
-  const prevStructureKeyRef = useRef(structureKey);
-
-  useEffect(() => {
-    if (prevStructureKeyRef.current !== structureKey) {
-      prevStructureKeyRef.current = structureKey;
-      commitCurrentInlineEdit();
-      setCurrentSrcDoc(compiledHtml);
-    }
-  }, [structureKey, compiledHtml, commitCurrentInlineEdit]);
-
-  // Synchronize block changes in-place in the iframe DOM without a full reload
-  useEffect(() => {
-    if (!iframeRef.current || !iframeRef.current.contentWindow) return;
-    try {
-      const doc = iframeRef.current.contentDocument || iframeRef.current.contentWindow.document;
-      if (!doc || !doc.body) return;
-
-      blocks.forEach((block) => {
-        const blockEl = doc.querySelector(`[data-block-id="${block.id}"]`) as HTMLElement | null;
-        if (blockEl) {
-          // If this block is currently being typed in directly in the canvas, do not replace it
-          if (activeInlineEditorRef.current?.blockId === block.id) return;
-          const activeEditingEl = blockEl.querySelector('[data-inline-edit][contenteditable="true"][data-r9-editing="true"]');
-          if (activeEditingEl) return;
-
-          const tempDiv = doc.createElement('div');
-          tempDiv.innerHTML = generateSingleBlockHtml(block).trim();
-          const newBlockEl = tempDiv.firstElementChild;
-          if (newBlockEl && blockEl.outerHTML !== newBlockEl.outerHTML) {
-            blockEl.replaceWith(newBlockEl);
-            newBlockEl.querySelectorAll<HTMLElement>('[data-inline-edit]').forEach((el) => {
-              el.title = 'Duplo clique para editar';
-            });
-          }
+  /** Brings the iframe in line with the blocks, touching only what changed. */
+  const sync = useCallback(() => {
+    const doc = frameDoc();
+    const root = doc && container(doc);
+    if (!doc || !root) return;
+    const { blocks: current, emailData: data, selectedBlockId: selected } = latest.current;
+    const existing = new Map((Array.from(root.children) as HTMLElement[]).map((node) => [node.dataset.r9Top || '', node]));
+    const rendered = new Map<string, string>();
+    let cursor: Element | null = root.firstElementChild;
+    current.forEach((block) => {
+      const html = generateSingleBlockHtml(block, data);
+      let node = existing.get(block.id);
+      const isEditing = editingRef.current?.blockId === block.id;
+      if (!node || (renderedRef.current.get(block.id) !== html && !isEditing)) {
+        const holder = doc.createElement('div');
+        holder.innerHTML = html;
+        const fresh = holder.firstElementChild as HTMLElement | null;
+        if (!fresh) return;
+        fresh.dataset.r9Top = block.id;
+        if (node) {
+          if (cursor === node) cursor = fresh;
+          node.replaceWith(fresh);
         }
-      });
-
-      highlightSelectedBlockInIframe(selectedBlockId);
-      handleIframeLoad();
-    } catch {
-      // Safe guard
-    }
-  }, [blocks, selectedBlockId, handleIframeLoad, iframeRef]);
-
-  // Global parent window listener: whenever user clicks anywhere outside the iframe
-  // (e.g. TopBar, PropertiesPanel, Sidebars, Modals), commit any active canvas inline edit immediately!
-  useEffect(() => {
-    const handleParentMouseDown = (e: MouseEvent) => {
-      if (!activeInlineEditorRef.current) return;
-      const target = e.target as Node | null;
-
-      // The floating formatting toolbar lives outside the iframe. Do not commit
-      // the inline edit on its mousedown: committing updates `blocks`, which can
-      // replace the selected iframe element before the toolbar's click handler
-      // restores the saved Range and applies formatting.
-      if (target && inlineFormatToolbarRef.current?.contains(target)) return;
-
-      // If clicking inside the iframe container, let iframe handlers handle it.
-      if (target && iframeRef.current && iframeRef.current.contains(target)) return;
-      commitCurrentInlineEdit();
-    };
-
-    window.addEventListener('mousedown', handleParentMouseDown, true);
-    window.addEventListener('blur', commitCurrentInlineEdit);
-
-    return () => {
-      window.removeEventListener('mousedown', handleParentMouseDown, true);
-      window.removeEventListener('blur', commitCurrentInlineEdit);
-      if (debounceTimerRef.current !== null) {
-        window.clearTimeout(debounceTimerRef.current);
+        node = fresh;
       }
-    };
-  }, [commitCurrentInlineEdit, iframeRef]);
+      existing.delete(block.id);
+      rendered.set(block.id, isEditing ? '' : html);
+      node.classList.toggle('r9-selected', block.id === selected);
+      if (node === cursor) cursor = cursor.nextElementSibling;
+      else root.insertBefore(node, cursor);
+    });
+    existing.forEach((node) => node.remove());
+    renderedRef.current = rendered;
+    measure();
+  }, [measure]);
 
-  const selectedIndex = blocks.findIndex((b) => b.id === selectedBlockId);
-  const selectedBlock = selectedIndex !== -1 ? blocks[selectedIndex] : null;
+  useLayoutEffect(sync, [blocks, emailData, selectedBlockId, sync]);
 
-  // Enhance iframe with click detection, keyboard shortcuts, and inline editing
-  const handleEnhancedIframeLoad = () => {
-    handleIframeLoad();
-    try {
-      if (iframeRef.current && iframeRef.current.contentWindow) {
-        const doc = iframeRef.current.contentDocument || iframeRef.current.contentWindow.document;
-        if (!doc) return;
+  const commitInlineEdit = useCallback(() => {
+    const active = editingRef.current;
+    if (!active) return;
+    editingRef.current = null;
+    selectionRef.current = null;
+    active.element.removeAttribute('contenteditable');
+    setFormat(null);
+    setLinkDraft(null);
+    sync();
+  }, [sync]);
 
-        // Injeta CSS para cursor e destaque no iframe
-        const styleId = 'r9-editor-canvas-styles';
-        let styleTag = doc.getElementById(styleId);
-        if (!styleTag) {
-          styleTag = doc.createElement('style');
-          styleTag.id = styleId;
-          styleTag.textContent = `
-            [data-block-id] {
-              cursor: pointer !important;
-              transition: outline 0.15s ease, box-shadow 0.15s ease !important;
-            }
-            [data-block-id]:hover {
-              outline: 2px dashed #818cf8 !important;
-              outline-offset: -2px !important;
-            }
-            [data-block-id].r9-selected-block {
-              outline: 2px solid #4f46e5 !important;
-              outline-offset: -2px !important;
-              box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.2) !important;
-            }
-            [data-inline-edit][contenteditable="true"] {
-              outline: 2px solid #6366f1 !important;
-              outline-offset: 2px !important;
-              border-radius: 4px !important;
-              cursor: text !important;
-              background-color: rgba(99, 102, 241, 0.04) !important;
-            }
-          `;
-          doc.head.appendChild(styleTag);
-        }
+  useImperativeHandle(ref, () => ({ commitInlineEdit }), [commitInlineEdit]);
 
-        // Listener de clique nos blocos
-        doc.body.onclick = (e: MouseEvent) => {
-          let target = e.target as HTMLElement | null;
+  const emitEdit = () => {
+    const active = editingRef.current;
+    if (!active) return;
+    const { element, field, blockId } = active;
+    const value = PLAIN.test(field) ? element.innerText.replace(/\s*\n\s*/g, ' ').trim() : element.textContent?.trim() || element.querySelector('li') ? element.innerHTML : '';
+    latest.current.onInlineEdit(blockId, field, value);
+    measure();
+  };
 
-          // Se estava editando um elemento e clicou fora dele, confirma a edição
-          if (activeInlineEditorRef.current && (!target || !activeInlineEditorRef.current.element.contains(target))) {
-            commitCurrentInlineEdit();
-          }
-
-          // No editor, nenhum link deve navegar: a pré-visualização trocaria de página.
-          if (target?.closest('a[href]')) e.preventDefault();
-
-          const buttonLink = target?.closest('a[data-inline-edit="buttonLabel"], a.btn, a.btn-full, a.btn-auto') as HTMLAnchorElement | null;
-          if (buttonLink) {
-            e.preventDefault();
-            e.stopPropagation();
-            const blockEl = buttonLink.closest('[data-block-id]') as HTMLElement | null;
-            const blockId = blockEl?.getAttribute('data-block-id');
-            if (blockId) setSelectedBlockIdRef.current(blockId);
-            return;
-          }
-
-          while (target && target !== doc.body) {
-            const blockId = target.getAttribute('data-block-id');
-            if (blockId) {
-              e.stopPropagation();
-              setSelectedBlockIdRef.current(blockId);
-              return;
-            }
-            target = target.parentElement;
-          }
-        };
-
-        // Edição rápida diretamente no preview (duplo clique)
-        doc.body.ondblclick = (event: MouseEvent) => {
-          const target = event.target as HTMLElement | null;
-          const el = target?.closest('[data-inline-edit]') as HTMLElement | null;
-          if (!el || !doc.body.contains(el)) return;
-
-          // Se havia outro elemento em edição, confirma-o primeiro
-          if (activeInlineEditorRef.current && (!el || !activeInlineEditorRef.current.element.contains(el))) {
-            commitCurrentInlineEdit();
-          }
-
-          event.stopPropagation();
-
-          const blockEl = el.closest('[data-block-id]') as HTMLElement | null;
-          const blockId = blockEl?.getAttribute('data-block-id');
-          const field = el.getAttribute('data-inline-edit') as keyof EmailBlock | null;
-          if (!blockId || !field) return;
-
-          setSelectedBlockIdRef.current(blockId);
-          activeInlineEditorRef.current = { blockId, field, element: el };
-          el.contentEditable = 'true';
-          el.dataset.r9Editing = 'true';
-          el.title = '';
-          el.focus();
-
-          // Mantém a seleção de palavra criada pelo duplo clique se disponível
-          try {
-            const selection = doc.getSelection();
-            if (!selection || selection.rangeCount === 0 || !selection.toString()) {
-              const range = doc.createRange();
-              range.selectNodeContents(el);
-              range.collapse(false);
-              selection?.removeAllRanges();
-              selection?.addRange(range);
-            }
-          } catch {
-            // Safe guard
-          }
-        };
-
-        const updateInlineFormatToolbar = () => {
-          const selection = doc.getSelection();
-          if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-            setInlineFormatToolbar((prev) => ({ ...prev, visible: false }));
-            return;
-          }
-
-          const range = selection.getRangeAt(0);
-          const container = range.commonAncestorContainer;
-          const containerEl = container.nodeType === Node.ELEMENT_NODE
-            ? container as Element
-            : container.parentElement;
-          const editable = containerEl?.closest?.('[data-inline-edit][contenteditable="true"]') as HTMLElement | null;
-          if (!editable || !doc.body.contains(editable) || !editable.dataset.r9Editing) {
-            setInlineFormatToolbar((prev) => ({ ...prev, visible: false }));
-            return;
-          }
-
-          const blockEl = editable.closest('[data-block-id]') as HTMLElement | null;
-          const blockId = blockEl?.getAttribute('data-block-id');
-          const field = editable.getAttribute('data-inline-edit') as keyof EmailBlock | null;
-          if (!blockId || !field || !selection.toString().trim()) {
-            setInlineFormatToolbar((prev) => ({ ...prev, visible: false }));
-            return;
-          }
-
-          inlineSelectionRef.current = {
-            range: range.cloneRange(),
-            blockId,
-            field,
-            element: editable,
-          };
-
-          const rect = range.getBoundingClientRect();
-          if (!rect.width && !rect.height) {
-            setInlineFormatToolbar((prev) => ({ ...prev, visible: false }));
-            return;
-          }
-
-          const iframe = iframeRef.current;
-          const root = canvasRootRef.current;
-          if (!iframe || !root) return;
-
-          const iframeRect = iframe.getBoundingClientRect();
-          const rootRect = root.getBoundingClientRect();
-          const scaleX = iframe.clientWidth ? iframeRect.width / iframe.clientWidth : 1;
-          const scaleY = iframe.clientHeight ? iframeRect.height / iframe.clientHeight : 1;
-          const selectionCenterX = iframeRect.left + ((rect.left + rect.right) / 2) * scaleX - rootRect.left;
-          const selectionTop = iframeRect.top + rect.top * scaleY - rootRect.top;
-
-          setInlineFormatToolbar({
-            top: Math.max(48, selectionTop - 44),
-            left: Math.max(8, Math.min(selectionCenterX - 92, root.clientWidth - 192)),
-            visible: true,
-          });
-        };
-
-        doc.body.onmouseup = () => {
-          requestAnimationFrame(updateInlineFormatToolbar);
-        };
-        doc.body.onkeyup = () => {
-          requestAnimationFrame(updateInlineFormatToolbar);
-        };
-        doc.addEventListener('selectionchange', updateInlineFormatToolbar);
-
-        // Atualização em tempo real enquanto o usuário digita:
-        // 1. Atualiza o rascunho instantaneamente para reflexão em outros painéis.
-        // 2. Chama onInlineBlockEdit para que blocks seja atualizado na mesma hora de forma coalescida.
-        doc.body.oninput = (event: Event) => {
-          const target = event.target as HTMLElement | null;
-          const editingEl = (target?.closest?.('[data-r9-editing="true"]') || target?.closest?.('[data-inline-edit][contenteditable="true"]')) as HTMLElement | null;
-          if (!editingEl) return;
-
-          const blockEl = editingEl.closest('[data-block-id]') as HTMLElement | null;
-          const blockId = blockEl?.getAttribute('data-block-id');
-          const field = editingEl.getAttribute('data-inline-edit') as keyof EmailBlock | null;
-          if (!blockId || !field) return;
-
-          const value = readInlineEditValue(editingEl, field);
-          activeInlineEditorRef.current = { blockId, field, element: editingEl };
-          onInlineBlockDraftRef.current(blockId, field, value);
-          onInlineBlockEditRef.current(blockId, field, value);
-        };
-
-        // Quando o elemento perde foco dentro do iframe: commit garantido
-        doc.body.addEventListener('focusout', (e: Event) => {
-          const focusEvent = e as FocusEvent;
-          const related = focusEvent.relatedTarget as Node | null;
-          if (activeInlineEditorRef.current && related && activeInlineEditorRef.current.element.contains(related)) {
-            return;
-          }
-          commitCurrentInlineEdit();
-        });
-
-        // Atalhos de teclado no iframe:
-        // - Escape: encerra a edição e salva o valor digitado.
-        // - Enter em campos de linha única (título, subtítulo, botão): encerra edição e salva.
-        // - Ctrl+S / Cmd+S: salva o template imediatamente.
-        doc.addEventListener('keydown', (e: KeyboardEvent) => {
-          if (e.key === 'Escape') {
-            commitCurrentInlineEdit();
-            return;
-          }
-          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-            e.preventDefault();
-            commitCurrentInlineEdit();
-            onSaveRequestedRef.current?.();
-            return;
-          }
-          if (e.key === 'Enter') {
-            const target = e.target as HTMLElement | null;
-            const editable = target?.closest?.('[data-inline-edit]') as HTMLElement | null;
-            const field = editable?.getAttribute('data-inline-edit');
-            if (field && field !== 'text' && field !== 'footerText' && !/^columns\.\d+\.text$/.test(field)) {
-              e.preventDefault();
-              commitCurrentInlineEdit();
-            }
-          }
-        });
-
-        doc.defaultView?.addEventListener('blur', commitCurrentInlineEdit);
-
-        doc.querySelectorAll<HTMLElement>('[data-inline-edit]').forEach((el) => {
-          el.title = 'Duplo clique para editar';
-        });
-
-        // Aplica classe de selecionado
-        highlightSelectedBlockInIframe(selectedBlockId);
-      }
-    } catch {
-      // Cross-origin safe guard
+  const startEdit = (element: HTMLElement, point?: { x: number; y: number }) => {
+    const blockId = blockIdAt(element);
+    const field = element.dataset.inlineEdit;
+    const doc = frameDoc();
+    if (!doc || !blockId || !field || editingRef.current?.element === element) return;
+    if (latest.current.blocks.find((b) => b.id === blockId)?.type === 'html') return;
+    commitInlineEdit();
+    editingRef.current = { blockId, field, element };
+    element.contentEditable = 'true';
+    element.focus();
+    const selection = doc.getSelection();
+    const range = (point && doc.caretRangeFromPoint?.(point.x, point.y)) || null;
+    if (range && element.contains(range.startContainer)) {
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    } else if (!selection?.rangeCount || !element.contains(selection.anchorNode)) {
+      const end = doc.createRange();
+      end.selectNodeContents(element);
+      end.collapse(false);
+      selection?.removeAllRanges();
+      selection?.addRange(end);
     }
   };
 
-  const applyInlineFormat = (command: 'bold' | 'italic' | 'underline' | 'strikeThrough' | 'removeFormat') => {
-    const saved = inlineSelectionRef.current;
-    const iframe = iframeRef.current;
-    if (!saved || !iframe) return;
+  const updateFormat = () => {
+    const doc = frameDoc();
+    const active = editingRef.current;
+    const selection = doc?.getSelection();
+    if (!active || PLAIN.test(active.field) || !selection?.rangeCount || selection.isCollapsed || !active.element.contains(selection.anchorNode)) {
+      setFormat(null);
+      setLinkDraft(null);
+      return;
+    }
+    const range = selection.getRangeAt(0);
+    selectionRef.current = range.cloneRange();
+    const rect = range.getBoundingClientRect();
+    setFormat({ top: rect.top - 42, left: rect.left + rect.width / 2, canLink: !isButtonField(active.field) });
+  };
 
-    try {
-      const doc = iframe.contentDocument || iframe.contentWindow?.document;
-      if (!doc || !doc.body.contains(saved.element)) return;
-
-      saved.element.contentEditable = 'true';
-      saved.element.focus();
+  const applyFormat = (command: string, value = '') => {
+    const doc = frameDoc();
+    const active = editingRef.current;
+    if (!doc || !active) return;
+    active.element.focus();
+    if (selectionRef.current) {
       const selection = doc.getSelection();
       selection?.removeAllRanges();
-      selection?.addRange(saved.range);
-
-      doc.execCommand(command, false);
-
-      const value = readInlineEditValue(saved.element, saved.field);
-      onInlineBlockEditRef.current(saved.blockId, saved.field, value);
-      setInlineFormatToolbar((prev) => ({ ...prev, visible: false }));
-      inlineSelectionRef.current = null;
-    } catch {
-      // Safe guard
+      selection?.addRange(selectionRef.current);
     }
+    doc.execCommand('styleWithCSS', false, 'false');
+    doc.execCommand(command, false, value);
+    emitEdit();
+    updateFormat();
   };
 
-  const highlightSelectedBlockInIframe = (blockId: string | null) => {
-    try {
-      if (iframeRef.current && iframeRef.current.contentWindow) {
-        const doc = iframeRef.current.contentDocument || iframeRef.current.contentWindow.document;
-        if (!doc) return;
+  /** Where something dropped at this height goes. */
+  const dropTarget = (y: number): { index: number; y: number } => {
+    const rects = latest.current.blocks.map((block) => blockNode(block.id)?.getBoundingClientRect());
+    for (let i = 0; i < rects.length; i += 1) {
+      const rect = rects[i];
+      if (rect && y < rect.top + rect.height / 2) return { index: i, y: rect.top };
+    }
+    return { index: rects.length, y: rects[rects.length - 1]?.bottom ?? PAGE_MARGIN };
+  };
 
-        doc.querySelectorAll('.r9-selected-block').forEach((el) => {
-          el.classList.remove('r9-selected-block');
-        });
+  const drop = (payload: string, index: number) => {
+    setDropY(null);
+    if (payload.startsWith(DRAG_MOVE)) latest.current.onMove(payload.slice(DRAG_MOVE.length), index);
+    else latest.current.onDropPayload(payload, index);
+  };
 
-        if (blockId) {
-          const selectedEl = doc.querySelector(`[data-block-id="${blockId}"]`);
-          if (selectedEl) {
-            selectedEl.classList.add('r9-selected-block');
-          }
-        }
+  const handleLoad = () => {
+    const doc = frameDoc();
+    const root = doc && container(doc);
+    if (!doc || !root) return;
+    const style = doc.createElement('style');
+    style.textContent = CANVAS_STYLES;
+    doc.head.appendChild(style);
+    root.replaceChildren();
+    renderedRef.current.clear();
+    editingRef.current = null;
+    sync();
+
+    observerRef.current?.disconnect();
+    const article = doc.querySelector('[role="article"]');
+    if (article && typeof ResizeObserver !== 'undefined') {
+      observerRef.current = new ResizeObserver(() => measure());
+      observerRef.current.observe(article);
+    }
+
+    doc.addEventListener('click', (event) => {
+      const target = event.target as Element | null;
+      // Nothing in the editor navigates: the canvas would be replaced by the page.
+      if (target?.closest?.('a,area,button,input')) event.preventDefault();
+      if (editingRef.current?.element.contains(target)) return;
+      commitInlineEdit();
+      const id = blockIdAt(target);
+      const wasSelected = id !== null && id === latest.current.selectedBlockId;
+      latest.current.onSelect(id);
+      // Second click on the same block goes into the text.
+      const editable = target?.closest?.<HTMLElement>('[data-inline-edit]');
+      if (wasSelected && editable) startEdit(editable, { x: event.clientX, y: event.clientY });
+    });
+    doc.addEventListener('dblclick', (event) => {
+      const editable = (event.target as Element | null)?.closest?.<HTMLElement>('[data-inline-edit]');
+      if (editable) startEdit(editable, { x: event.clientX, y: event.clientY });
+    });
+    doc.addEventListener('input', emitEdit);
+    doc.addEventListener('selectionchange', updateFormat);
+    doc.addEventListener('paste', (event) => {
+      if (!editingRef.current) return;
+      event.preventDefault();
+      const html = plainTextToHtml(event.clipboardData?.getData('text/plain') || '', SINGLE_LINE.test(editingRef.current.field));
+      if (html) doc.execCommand('insertHTML', false, html);
+    });
+    doc.addEventListener('keydown', (event) => {
+      const active = editingRef.current;
+      if (!active) {
+        latest.current.onShortcut(event);
+        return;
       }
-    } catch {
-      // Cross-origin safe guard
-    }
-  };
-
-  useEffect(() => {
-    highlightSelectedBlockInIframe(selectedBlockId);
-  }, [selectedBlockId, compiledHtml]);
-
-  // Posiciona a barra de ações ao lado do bloco selecionado, em vez de
-  // mantê-la presa ao topo do canvas. Como o bloco vive dentro do iframe,
-  // convertemos as coordenadas do elemento para as coordenadas do canvas.
-  const updateToolbarPosition = () => {
-    const root = canvasRootRef.current;
-    const iframe = iframeRef.current;
-    const toolbar = floatingToolbarRef.current;
-    if (!root || !iframe || !toolbar || !selectedBlockId) return;
-
-    try {
-      const doc = iframe.contentDocument || iframe.contentWindow?.document;
-      if (!doc) return;
-
-      const selectedEl = Array.from(doc.querySelectorAll<HTMLElement>('[data-block-id]'))
-        .find((el) => el.getAttribute('data-block-id') === selectedBlockId);
-      if (!selectedEl) return;
-
-      const iframeRect = iframe.getBoundingClientRect();
-      const blockRect = selectedEl.getBoundingClientRect();
-      const rootRect = root.getBoundingClientRect();
-      const toolbarRect = toolbar.getBoundingClientRect();
-      const gap = 8;
-
-      // O getBoundingClientRect() do conteúdo do iframe usa as coordenadas
-      // internas dele. Quando o canvas está com zoom, precisamos aplicar a
-      // mesma escala visual do iframe antes de converter para o canvas externo.
-      const scaleX = iframe.clientWidth ? iframeRect.width / iframe.clientWidth : 1;
-      const scaleY = iframe.clientHeight ? iframeRect.height / iframe.clientHeight : 1;
-      const blockLeft = iframeRect.left + blockRect.left * scaleX - rootRect.left;
-      const blockRight = iframeRect.left + blockRect.right * scaleX - rootRect.left;
-      const blockTop = iframeRect.top + blockRect.top * scaleY - rootRect.top;
-      const blockBottom = iframeRect.top + blockRect.bottom * scaleY - rootRect.top;
-      const blockCenterY = (blockTop + blockBottom) / 2;
-
-      const minLeft = 8;
-      const maxLeft = Math.max(minLeft, root.clientWidth - toolbarRect.width - 8);
-
-      // Primeiro tenta colocar a barra à direita do bloco. Se não houver espaço,
-      // coloca à esquerda. Assim ela acompanha o bloco mesmo em telas menores.
-      let left = blockRight + gap;
-      if (left > maxLeft) {
-        left = blockLeft - toolbarRect.width - gap;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        commitInlineEdit();
+      } else if (event.key === 'Enter') {
+        const inList = Boolean((doc.getSelection()?.anchorNode?.parentElement)?.closest('li'));
+        if (inList) return;
+        event.preventDefault();
+        // <br> spaces the same in every client; <div>/<p> do not.
+        if (SINGLE_LINE.test(active.field)) commitInlineEdit();
+        else doc.execCommand('insertLineBreak');
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        commitInlineEdit();
+        latest.current.onShortcut(event);
       }
-      left = Math.max(minLeft, Math.min(left, maxLeft));
-
-      const minTop = 52; // abaixo da barra superior do canvas
-      const maxTop = Math.max(minTop, root.clientHeight - toolbarRect.height - 8);
-      let top = blockCenterY - toolbarRect.height / 2;
-      top = Math.max(minTop, Math.min(top, maxTop));
-
-      setToolbarPosition({ top, left });
-    } catch {
-      // O iframe pode estar entre dois renders; a próxima atualização reposiciona.
-    }
+    });
+    doc.addEventListener('dragover', (event) => {
+      event.preventDefault();
+      setDropY(dropTarget(event.clientY).y);
+    });
+    doc.addEventListener('drop', (event) => {
+      event.preventDefault();
+      drop(event.dataTransfer?.getData('text/plain') || '', dropTarget(event.clientY).index);
+    });
   };
 
+  useEffect(() => () => observerRef.current?.disconnect(), []);
+
+  // Clicking elsewhere in the app ends the edit; the format bar belongs to the edit.
   useEffect(() => {
-    if (!selectedBlockId) return;
-
-    const update = () => requestAnimationFrame(updateToolbarPosition);
-    update();
-
-    const workspace = workspaceRef.current;
-    workspace?.addEventListener('scroll', update, { passive: true });
-    window.addEventListener('resize', update);
-
-    return () => {
-      workspace?.removeEventListener('scroll', update);
-      window.removeEventListener('resize', update);
+    const onMouseDown = (event: MouseEvent) => {
+      if (!(event.target as Element | null)?.closest?.('[data-r9-format]')) commitInlineEdit();
     };
-  }, [selectedBlockId, compiledHtml, previewDevice, zoomLevel, iframeHeight]);
+    window.addEventListener('mousedown', onMouseDown, true);
+    return () => window.removeEventListener('mousedown', onMouseDown, true);
+  }, [commitInlineEdit]);
 
-  // Handle drop from sidebar
-  const handleDropOnCanvas = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragOver(false);
-    const data = e.dataTransfer.getData('text/plain');
-    if (data && data.startsWith('block:')) {
-      const blockType = data.replace('block:', '') as BlockType;
-      onAddBlock(blockType);
-    }
-  };
+  useEffect(() => {
+    const clear = () => setDropY(null);
+    window.addEventListener('dragend', clear);
+    return () => window.removeEventListener('dragend', clear);
+  }, []);
+
+  useLayoutEffect(() => {
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+    const update = () => setAvailable(Math.max(280, workspace.clientWidth - 32));
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(workspace);
+    return () => observer.disconnect();
+  }, []);
+
+  useLayoutEffect(measure, [width, height, measure]);
+
+  // A block chosen in the structure list may be out of sight.
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    const frame = frameRef.current;
+    const rect = selectedBlockId ? blockNode(selectedBlockId)?.getBoundingClientRect() : null;
+    if (!workspace || !frame || !rect) return;
+    const offset = frame.getBoundingClientRect().top - workspace.getBoundingClientRect().top;
+    const top = offset + rect.top * scale;
+    const bottom = offset + rect.bottom * scale;
+    if (bottom < 60 || top > workspace.clientHeight - 60) workspace.scrollTo({ top: workspace.scrollTop + top - 80, behavior: 'smooth' });
+  }, [selectedBlockId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const index = blocks.findIndex((block) => block.id === selectedBlockId);
+  const selected = index >= 0 ? blocks[index] : null;
+  // The bar follows the top of the block, or the top of the screen when the block is taller than it.
+  const barTop = box ? Math.max(box.top - 38, Math.min((scrollTop - 40) / scale, box.top + box.height - 40)) : 0;
+
+  const barButton = (label: string, glyph: React.ReactNode, onClick: () => void, disabled = false, className = '') => (
+    <button type="button" title={label} aria-label={label} disabled={disabled} onClick={onClick} className={`p-1.5 rounded-md text-slate-200 hover:bg-slate-700 hover:text-white disabled:opacity-30 cursor-pointer ${className}`}>{glyph}</button>
+  );
+  const addButton = (top: number, at: number, label: string) => (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={() => props.onRequestAdd(at)}
+      style={{ top: top - 12, left: (box?.left ?? 0) + (box?.width ?? 0) / 2 - 12 }}
+      className="pointer-events-auto absolute flex h-6 w-6 items-center justify-center rounded-full bg-indigo-600 text-white shadow-md hover:bg-indigo-700 hover:scale-110 transition-transform cursor-pointer"
+    >
+      <Plus className="w-4 h-4" />
+    </button>
+  );
 
   return (
-    <div ref={canvasRootRef} className="flex-grow h-full flex flex-col bg-slate-100/75 select-none relative overflow-hidden">
-      {/* Canvas Top Controls Toolbar */}
-      <div className="h-11 px-4 border-b border-slate-200/90 bg-white/95 backdrop-blur-xs flex items-center justify-end gap-2 z-20 shrink-0">
-        {/* Zoom & Fullscreen Controls */}
-        <div className="flex items-center gap-2">
-          <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700">
-            <button
-              type="button"
-              onClick={() => setZoomLevel((z) => Math.max(z - 10, 60))}
-              className="p-1 hover:bg-white rounded text-slate-600 hover:text-slate-900 cursor-pointer"
-              title="Reduzir Zoom"
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <span
-              onClick={() => setZoomLevel(100)}
-              className="px-2 cursor-pointer hover:text-indigo-600 font-mono text-[11px]"
-              title="Resetar para 100%"
-            >
-              {zoomLevel}%
-            </span>
-            <button
-              type="button"
-              onClick={() => setZoomLevel((z) => Math.min(z + 10, 150))}
-              className="p-1 hover:bg-white rounded text-slate-600 hover:text-slate-900 cursor-pointer"
-              title="Aumentar Zoom"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={onExpand}
-            className="p-1.5 hover:bg-slate-100 text-slate-600 hover:text-slate-900 rounded-lg transition-colors cursor-pointer border border-slate-200"
-            title="Expandir Visualização em Tela Cheia"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
+    <div className="flex-grow h-full flex flex-col bg-slate-100 relative overflow-hidden">
+      <div className="h-10 px-3 border-b border-slate-200 bg-white flex items-center justify-between gap-2 shrink-0">
+        <p className="truncate text-[11px] text-slate-500">{selected ? 'Clique de novo no texto para escrever direto no e-mail.' : 'Clique em um bloco para editar.'}</p>
+        <div className="flex items-center gap-1 shrink-0 text-slate-600">
+          <button type="button" aria-label="Diminuir zoom" title="Diminuir zoom" onClick={() => setZoom(Math.max(0.4, Math.round((scale - 0.1) * 10) / 10))} className="p-1.5 rounded-md hover:bg-slate-100 cursor-pointer"><ZoomOut className="w-3.5 h-3.5" /></button>
+          <button type="button" title="Ajustar à tela" onClick={() => setZoom(null)} className="w-11 text-center text-[11px] font-mono hover:text-indigo-600 cursor-pointer">{Math.round(scale * 100)}%</button>
+          <button type="button" aria-label="Aumentar zoom" title="Aumentar zoom" onClick={() => setZoom(Math.min(2, Math.round((scale + 0.1) * 10) / 10))} className="p-1.5 rounded-md hover:bg-slate-100 cursor-pointer"><ZoomIn className="w-3.5 h-3.5" /></button>
+          <button type="button" onClick={props.onExpand} title="Ver como será enviado" className="ml-1 flex items-center gap-1.5 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold hover:bg-slate-100 cursor-pointer"><Maximize2 className="w-3.5 h-3.5" /> Visualizar</button>
         </div>
       </div>
 
-      {/* Floating text-format toolbar for direct canvas editing. It is separate from
-          the block action toolbar and only appears when the user selects text inside
-          an actively edited canvas field. */}
-      {inlineFormatToolbar.visible && (
-        <div
-          ref={inlineFormatToolbarRef}
-          className="absolute z-40 bg-slate-900 text-white rounded-lg shadow-xl px-1.5 py-1 flex items-center gap-0.5 border border-slate-700"
-          style={{ top: inlineFormatToolbar.top, left: inlineFormatToolbar.left }}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => applyInlineFormat('bold')} className="w-7 h-7 rounded hover:bg-slate-700 font-black" title="Negrito">B</button>
-          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => applyInlineFormat('italic')} className="w-7 h-7 rounded hover:bg-slate-700 italic font-serif" title="Itálico">I</button>
-          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => applyInlineFormat('underline')} className="w-7 h-7 rounded hover:bg-slate-700 underline font-bold" title="Sublinhado">U</button>
-          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => applyInlineFormat('strikeThrough')} className="w-7 h-7 rounded hover:bg-slate-700 line-through font-bold" title="Tachado">S</button>
-          <span className="mx-0.5 h-5 w-px bg-slate-700" />
-          <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => applyInlineFormat('removeFormat')} className="px-2 h-7 rounded hover:bg-slate-700 text-[11px] font-semibold" title="Limpar formatação da seleção">Limpar</button>
-        </div>
-      )}
-
-      {/* Floating Action Toolbar for the Selected Block */}
-      {selectedBlock && selectedIndex !== -1 && (
-        <div
-          ref={floatingToolbarRef}
-          style={{ top: toolbarPosition.top, left: toolbarPosition.left }}
-          className="absolute z-30 bg-slate-900 text-white rounded-xl shadow-xl px-2 py-1.5 flex items-center gap-1 text-xs border border-slate-700 animate-slideDown"
-        >
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              disabled={selectedIndex === 0}
-              onClick={() => onMoveUp(selectedIndex)}
-              className="p-1 hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed rounded text-slate-300 hover:text-white transition-colors"
-              title="Mover para cima"
-            >
-              <ChevronUp className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              disabled={selectedIndex === blocks.length - 1}
-              onClick={() => onMoveDown(selectedIndex)}
-              className="p-1 hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed rounded text-slate-300 hover:text-white transition-colors"
-              title="Mover para baixo"
-            >
-              <ChevronDown className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onDuplicate(selectedBlock)}
-              className="p-1 hover:bg-slate-800 rounded text-slate-300 hover:text-white transition-colors"
-              title="Duplicar bloco"
-            >
-              <Copy className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onDelete(selectedBlock.id)}
-              className="p-1 hover:bg-rose-900/60 rounded text-rose-300 hover:text-rose-100 transition-colors"
-              title="Excluir bloco"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setSelectedBlockId(null)}
-            className="p-1 text-slate-400 hover:text-white rounded ml-1"
-            title="Desmarcar bloco"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Canvas Workspace Area with Scroll */}
       <div
         ref={workspaceRef}
-        onDragOver={(e) => {
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        onClick={(e) => { if (e.target === e.currentTarget) props.onSelect(null); }}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
           e.preventDefault();
-          setIsDragOver(true);
+          drop(e.dataTransfer.getData('text/plain'), blocks.length);
         }}
-        onDragLeave={() => setIsDragOver(false)}
-        onDrop={handleDropOnCanvas}
-        className={`flex-grow overflow-y-auto p-4 sm:p-8 flex justify-center items-start transition-colors ${
-          isDragOver ? 'bg-indigo-50/50 ring-4 ring-indigo-400/20 ring-inset' : ''
-        }`}
+        className="flex-grow overflow-auto px-4 pt-10 pb-28"
+        style={{ backgroundColor: '#e2e8f0' }}
       >
-        {blocks.length > 0 && (
-          <button
-            type="button"
-            onClick={onOpenBlockSelector}
-            className="md:hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-30 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-full shadow-lg shadow-indigo-900/20 flex items-center gap-2 transition-colors"
-            title="Adicionar bloco"
-          >
-            <Plus className="w-4 h-4" />
-            Adicionar bloco
-          </button>
-        )}
-
-        {blocks.length === 0 ? (
-          /* Empty State */
-          <div className="my-auto max-w-md w-full bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center shadow-xs space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto shadow-2xs">
-              <LayoutTemplate className="w-6 h-6" />
+        {blocks.length === 0 ? props.emptyState : (
+          <div className="mx-auto shadow-xl" style={{ width: width * scale, height: height * scale }}>
+            <div className="relative origin-top-left" style={{ width, height, transform: scale === 1 ? undefined : `scale(${scale})` }}>
+              <iframe ref={frameRef} title="E-mail em edição" srcDoc={srcDoc} onLoad={handleLoad} scrolling="no" className="block border-0 bg-white" style={{ width, height }} />
+              <div className="pointer-events-none absolute inset-0">
+                {selected && box && dropY === null && (
+                  <>
+                    {addButton(box.top, index, 'Adicionar bloco acima')}
+                    {addButton(box.top + box.height, index + 1, 'Adicionar bloco abaixo')}
+                    <div role="toolbar" aria-label={`Ações do bloco ${BLOCK_NAMES[selected.type]}`} style={{ top: barTop, right: Math.max(0, width - box.left - box.width) }} className="pointer-events-auto absolute flex items-center rounded-lg bg-slate-900 px-1 py-0.5 shadow-lg">
+                      <span
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', `${DRAG_MOVE}${selected.id}`);
+                        }}
+                        title="Arraste para mover"
+                        className="flex items-center gap-1 py-1.5 pl-1 pr-2 text-[11px] font-semibold text-white cursor-grab active:cursor-grabbing"
+                      >
+                        <GripVertical className="w-3.5 h-3.5 text-slate-400" /> {BLOCK_NAMES[selected.type]}
+                      </span>
+                      {barButton('Mover para cima', <ChevronUp className="w-3.5 h-3.5" />, () => props.onMove(selected.id, index - 1), index === 0)}
+                      {barButton('Mover para baixo', <ChevronDown className="w-3.5 h-3.5" />, () => props.onMove(selected.id, index + 2), index === blocks.length - 1)}
+                      {barButton('Duplicar', <Copy className="w-3.5 h-3.5" />, () => props.onDuplicate(selected.id))}
+                      {barButton('Excluir', <Trash2 className="w-3.5 h-3.5" />, () => props.onDelete(selected.id), false, 'hover:!bg-rose-600')}
+                      {barButton('Editar propriedades', <SlidersHorizontal className="w-3.5 h-3.5" />, props.onOpenProperties, false, 'lg:hidden')}
+                    </div>
+                  </>
+                )}
+                {dropY !== null && (
+                  <div className="absolute inset-x-3 flex items-center" style={{ top: dropY - 2 }}>
+                    <span className="h-1 flex-grow rounded bg-indigo-600" />
+                  </div>
+                )}
+                {format && (
+                  <div data-r9-format style={{ top: format.top, left: Math.max(110, Math.min(format.left, width - 110)) }} className="pointer-events-auto absolute z-10 flex -translate-x-1/2 items-center rounded-lg bg-slate-900 px-1 py-0.5 shadow-lg" onMouseDown={(e) => { if (!(e.target as Element).closest('input')) e.preventDefault(); }}>
+                    {linkDraft !== null ? (
+                      <form
+                        className="flex items-center gap-1 p-0.5"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const href = normalizeLinkValue(linkDraft);
+                          if (href) applyFormat('createLink', href);
+                          else if (!linkDraft.trim()) applyFormat('unlink');
+                          else return;
+                          setLinkDraft(null);
+                        }}
+                      >
+                        <input autoFocus aria-label="Endereço do link" value={linkDraft} onChange={(e) => setLinkDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setLinkDraft(null); }} placeholder="www.seusite.com.br" className="w-44 rounded bg-white px-2 py-1 font-mono text-[11px] text-slate-900 outline-none" />
+                        <button type="submit" className="rounded bg-indigo-600 px-2 py-1 text-[11px] font-bold text-white cursor-pointer">Ok</button>
+                      </form>
+                    ) : (
+                      <>
+                        {barButton('Negrito', <Bold className="w-3.5 h-3.5" />, () => applyFormat('bold'))}
+                        {barButton('Itálico', <Italic className="w-3.5 h-3.5" />, () => applyFormat('italic'))}
+                        {format.canLink && barButton('Sublinhado', <Underline className="w-3.5 h-3.5" />, () => applyFormat('underline'))}
+                        {format.canLink && barButton('Tachado', <Strikethrough className="w-3.5 h-3.5" />, () => applyFormat('strikeThrough'))}
+                        {format.canLink && barButton('Link', <Link2 className="w-3.5 h-3.5" />, () => {
+                          const node = selectionRef.current?.commonAncestorContainer;
+                          setLinkDraft((node?.nodeType === 1 ? (node as Element) : node?.parentElement)?.closest('a')?.getAttribute('href') || '');
+                        })}
+                        {barButton('Limpar formatação', <Eraser className="w-3.5 h-3.5" />, () => applyFormat('removeFormat'))}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-            <div className="space-y-1">
-              <h3 className="text-base font-bold text-slate-800">
-                Seu e-mail está em branco
-              </h3>
-              <p className="text-xs text-slate-500 max-w-xs mx-auto">
-                Adicione blocos pela barra lateral à esquerda ou comece com um modelo profissional pronto.
-              </p>
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => onAddBlock('header_text')}
-                className="w-full sm:w-auto px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>+ Adicionar Banner</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenTemplates}
-                className="w-full sm:w-auto px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Sparkles className="w-4 h-4 text-indigo-600" />
-                <span>Ver biblioteca compartilhada</span>
-              </button>
-            </div>
-          </div>
-        ) : (
-          /* The Email Document Container (Simulating real paper/email client) */
-          <div
-            style={{
-              transform: `scale(${zoomLevel / 100})`,
-              transformOrigin: 'top center',
-            }}
-            className={`transition-all duration-300 bg-white rounded-xl shadow-2xl shadow-slate-900/10 border border-slate-200/90 overflow-hidden relative ${
-              previewDevice === 'mobile' ? 'w-[375px]' : 'w-[600px]'
-            }`}
-          >
-            <iframe
-              ref={iframeRef}
-              onLoad={handleEnhancedIframeLoad}
-              title="R9Bot Mailer Live Canvas Preview"
-              srcDoc={currentSrcDoc}
-              scrolling="no"
-              style={{ height: `${iframeHeight}px` }}
-              className="w-full border-0 block transition-[height] duration-200"
-            />
           </div>
         )}
       </div>
     </div>
   );
 });
+
+PreviewCanvas.displayName = 'PreviewCanvas';

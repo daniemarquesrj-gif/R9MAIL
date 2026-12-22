@@ -1,7 +1,7 @@
 import type { EmailBlock } from '../types';
 import { isSafeCssColor, normalizeFontFamily } from './blockNormalizer';
 import { readableTextOn } from './color';
-import { sanitizeUrl } from './security';
+import { normalizeLinkInput, sanitizeUrl } from './security';
 
 /**
  * Visual identity applied to new blocks (and, on request, to the current e-mail),
@@ -18,6 +18,8 @@ export interface BrandKit {
   whatsappUrl: string;
   linkedinUrl: string;
   facebookUrl: string;
+  youtubeUrl: string;
+  tiktokUrl: string;
   websiteUrl: string;
   footerText: string;
 }
@@ -33,12 +35,14 @@ export const DEFAULT_BRAND_KIT: BrandKit = {
   whatsappUrl: '',
   linkedinUrl: '',
   facebookUrl: '',
+  youtubeUrl: '',
+  tiktokUrl: '',
   websiteUrl: '',
-  footerText: 'Você está recebendo este e-mail enviado para {{email}}.\n© 2026 Todos os direitos reservados.',
+  footerText: 'Você está recebendo este e-mail enviado para {{email}}.\n© ' + new Date().getFullYear() + ' Todos os direitos reservados.',
 };
 
 const COLOR_KEYS = ['headerBgColor', 'buttonColor', 'headingColor', 'textColor'] as const;
-const URL_KEYS = ['instagramUrl', 'whatsappUrl', 'linkedinUrl', 'facebookUrl', 'websiteUrl'] as const;
+const URL_KEYS = ['instagramUrl', 'whatsappUrl', 'linkedinUrl', 'facebookUrl', 'youtubeUrl', 'tiktokUrl', 'websiteUrl'] as const;
 
 /** Coerces stored/edited data into a safe kit, falling back to defaults field by field. */
 export function normalizeBrandKit(raw: unknown): BrandKit {
@@ -48,7 +52,7 @@ export function normalizeBrandKit(raw: unknown): BrandKit {
     if (isSafeCssColor(source[key])) kit[key] = String(source[key]).trim();
   }
   for (const key of URL_KEYS) {
-    if (typeof source[key] === 'string') kit[key] = sanitizeUrl(source[key], 'href');
+    if (typeof source[key] === 'string') kit[key] = sanitizeUrl(normalizeLinkInput(source[key]), 'href');
   }
   if (typeof source.logoUrl === 'string') kit.logoUrl = sanitizeUrl(source.logoUrl, 'src');
   const font = normalizeFontFamily(source.fontFamily);
@@ -71,7 +75,7 @@ function socialFrom(kit: BrandKit): Partial<EmailBlock> {
 export function applyBrandKitToBlocks(blocks: EmailBlock[], kit: BrandKit): EmailBlock[] {
   return blocks.map((block) => {
     const next: EmailBlock = { ...block };
-    if (block.type !== 'divider' && block.type !== 'image' && block.type !== 'header_image') {
+    if (block.type !== 'divider' && block.type !== 'image' && block.type !== 'header_image' && block.type !== 'spacer' && block.type !== 'html') {
       next.fontFamily = kit.fontFamily;
     }
     switch (block.type) {
@@ -106,6 +110,7 @@ export function applyBrandKitToBlocks(blocks: EmailBlock[], kit: BrandKit): Emai
         if (!block.imageUrl && kit.logoUrl) next.imageUrl = kit.logoUrl;
         break;
       case 'social':
+        next.socialColor = kit.buttonColor;
         for (const key of URL_KEYS) {
           if (!block[key] && kit[key]) next[key] = kit[key];
         }
@@ -167,7 +172,7 @@ export function createDefaultBlock(type: EmailBlock['type'], id: string, kit: Br
         fontFamily: font,
       };
     case 'image':
-      return { ...base, imageUrl: '', imageAlt: '', imageCaption: '', imageWidthPx: 600, alignment: 'center', bgColor: '#ffffff' };
+      return { ...base, imageUrl: '', imageAlt: '', imageCaption: '', alignment: 'center' };
     case 'header_image':
       return {
         ...base,
@@ -176,7 +181,6 @@ export function createDefaultBlock(type: EmailBlock['type'], id: string, kit: Br
         imageCaption: '',
         imageWidthPx: kit.logoUrl ? 200 : 600,
         alignment: 'center',
-        bgColor: '#ffffff',
         imageLink: kit.websiteUrl || undefined,
       };
     case 'coupon':
@@ -192,7 +196,11 @@ export function createDefaultBlock(type: EmailBlock['type'], id: string, kit: Br
     case 'divider':
       return { ...base, dividerStyle: 'solid', dividerColor: '#e2e8f0' };
     case 'social':
-      return { ...base, ...socialFrom(kit) };
+      return { ...base, ...socialFrom(kit), socialColor: kit.buttonColor, alignment: 'center', fontFamily: font };
+    case 'spacer':
+      return { ...base, spacerHeight: 24 };
+    case 'html':
+      return { ...base, html: '' };
     case 'footer':
       return {
         ...base,

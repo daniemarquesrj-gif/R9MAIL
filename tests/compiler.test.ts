@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { compileBlocksToHtml, compileEmailToHtml, generateSingleBlockHtml } from '../src/utils/compiler';
+import { compileBlocksToHtml, generateSingleBlockHtml } from '../src/utils/compiler';
+import { compileTransportHtml } from '../src/utils/emailCompiler';
 import { EmailBlock } from '../src/types';
 
 describe('email compiler security and regression contracts', () => {
@@ -27,12 +28,13 @@ describe('email compiler security and regression contracts', () => {
     ]);
 
     expect(html).toContain('<style>');
-    expect(html).toContain('@media (max-width: 620px)');
+    expect(html).toContain('@media only screen and (max-width:480px)');
     expect(html).toContain('{{nome}}');
   });
 
-  it('sanitizes custom HTML before returning it from the universal compiler', () => {
-    const html = compileEmailToHtml({
+  it('sanitizes custom HTML before returning it', () => {
+    const html = compileTransportHtml({
+      contentSource: 'html',
       headerTitle: 'Teste',
       greeting: 'Olá',
       buttonText: 'Abrir',
@@ -42,7 +44,7 @@ describe('email compiler security and regression contracts', () => {
       primaryColor: '#2563eb',
       activeTemplateId: 'test',
       customCodeHtml: `<style>.card{color:red}</style><script>alert(1)</script><p>Olá</p>`,
-    });
+    }, []);
 
     expect(html).toContain('<style>');
     expect(html).toContain('<p>Olá</p>');

@@ -1,5 +1,6 @@
 import React from 'react';
 import type { EmailBlock } from '../types';
+import { SOCIAL_NETWORKS } from '../utils/blockRenderer';
 import { sanitizeUrl } from '../utils/security';
 
 interface TemplateMiniPreviewProps {
@@ -83,7 +84,7 @@ function PreviewBlock({ block }: { block: EmailBlock }) {
     case 'divider':
       return <div className="px-3 py-2" style={{ backgroundColor }}><div style={{ borderTop: `${Math.max(1, Math.min(3, block.dividerHeight || 1))}px ${block.dividerStyle || 'solid'} ${block.dividerColor || '#e2e8f0'}` }} /></div>;
     case 'social':
-      return <div className="flex justify-center gap-2 px-2 py-2 text-[6px] font-semibold text-indigo-600" style={{ backgroundColor }}>{['Instagram', 'WhatsApp', 'LinkedIn', 'Facebook'].filter((name, index) => [block.instagramUrl, block.whatsappUrl, block.linkedinUrl, block.facebookUrl][index]).map((name) => <span key={name}>{name}</span>)}</div>;
+      return <div className="flex justify-center gap-2 px-2 py-2 text-[6px] font-semibold text-indigo-600" style={{ backgroundColor }}>{(SOCIAL_NETWORKS.filter(({ key }) => block[key]).length ? SOCIAL_NETWORKS.filter(({ key }) => block[key]) : SOCIAL_NETWORKS.slice(0, 3)).slice(0, 4).map(({ label }) => <span key={label}>{label}</span>)}</div>;
     case 'columns':
       return (
         <div className="flex gap-1.5 px-3 py-2" style={{ backgroundColor }}>
@@ -101,6 +102,10 @@ function PreviewBlock({ block }: { block: EmailBlock }) {
       );
     case 'footer':
       return <div className="line-clamp-2 break-words px-3 py-2 text-center leading-tight" style={{ backgroundColor: block.footerBgColor || block.bgColor || '#f8fafc', color: block.footerTextColor || '#64748b', fontSize: 6.5 }}>{plainText(block.footerText || '© Todos os direitos reservados.')}</div>;
+    case 'spacer':
+      return <div style={{ height: Math.min(16, (block.spacerHeight ?? 24) / 3), backgroundColor }} />;
+    case 'html':
+      return <div className="line-clamp-4 break-words px-3 py-2 leading-snug text-slate-600" style={{ fontSize: 7 }}>{plainText(block.html).slice(0, 220) || 'HTML livre'}</div>;
     default:
       return <div className="px-3 py-2 text-[7px] text-slate-400">Bloco de conteúdo</div>;
   }

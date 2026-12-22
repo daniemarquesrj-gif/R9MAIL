@@ -12,10 +12,14 @@ describe('header_image block', () => {
       bgColor: '#003bb3',
     });
 
-    expect(html).toContain('background-color: #003bb3;');
+    expect(html).toContain('background-color:#003bb3;');
     expect(html).toContain('width="600"');
-    expect(html).toContain('width: 600px;');
-    expect(html).toContain('max-width: 100%');
-    expect(html).not.toContain('width: 100% !important');
+    expect(html).toContain('width:600px;');
+    expect(html).toContain('max-width:100%');
+  });
+
+  it('never makes the image wider than the card (Outlook obeys the width attribute)', () => {
+    const html = generateSingleBlockHtml({ id: 'i', type: 'image', imageUrl: 'https://example.com/a.png', imageWidthPx: 1200, paddingX: 20 });
+    expect(html).toContain('width="560"');
   });
 });

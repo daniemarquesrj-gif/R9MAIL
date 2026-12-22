@@ -1,6 +1,7 @@
-import type { ColumnCell, EmailBlock } from '../types';
-import { sanitizeImportHtml } from './security';
+import type { ColumnCell, EmailBlock, EmailData } from '../types';
+import { sanitizeCss, sanitizeEmailFragment, sanitizeImportHtml, sanitizeRichText } from './security';
 import { MAX_COLUMNS, MIN_COLUMNS, normalizeBlock, normalizeBlocks, normalizeFontFamily } from './blockNormalizer';
+import { DEFAULT_PADDING, MAX_CONTENT_WIDTH, MIN_CONTENT_WIDTH, SOCIAL_NETWORKS } from './blockRenderer';
 import { convertForeignMergeTags } from './mergeTags';
 
 /*
@@ -28,6 +29,8 @@ interface SheetRule {
   specificity: number;
   order: number;
   decls: Styles;
+  /** Declarations marked !important, which also beat the inline style. */
+  important: Styles;
 }
 
 const ELEMENT_NODE = 1;
@@ -62,7 +65,10 @@ const SOCIAL_PATTERNS: Array<[keyof EmailBlock | 'other', RegExp]> = [
   ['whatsappUrl', /wa\.me|whatsapp\.com/],
   ['linkedinUrl', /linkedin\.com|lnkd\.in/],
   ['facebookUrl', /facebook\.com|\bfb\.(?:com|me|watch)/],
-  ['other', /(?:^|[/.])(?:twitter\.com|x\.com|youtube\.com|youtu\.be|tiktok\.com|pinterest\.[a-z.]+|threads\.net|t\.me)(?:[/:?#]|$)/],
+  ['youtubeUrl', /youtube\.com|youtu\.be/],
+  ['tiktokUrl', /tiktok\.com/],
+  ['twitterUrl', /(?:^|[/.])(?:twitter|x)\.com(?:[/:?#]|$)/],
+  ['other', /(?:^|[/.])(?:medium\.com|plus\.google\.com|pinterest\.[a-z.]+|threads\.net|t\.me)(?:[/:?#]|$)/],
 ];
 
 const NAMED_COLORS: Record<string, string> = {
@@ -163,7 +169,7 @@ function readableTextOn(bg: string): string {
 // ---------------------------------------------------------------------------
 // CSS
 
-function parseDeclarations(text: string): Styles {
+function parseDeclarations(text: string, onlyImportant = false): Styles {
   const out: Styles = {};
   const parts: string[] = [];
   let depth = 0;
@@ -190,6 +196,7 @@ function parseDeclarations(text: string): Styles {
   for (const part of parts) {
     const index = part.indexOf(':');
     if (index <= 0) continue;
+    if (onlyImportant && !/!important/i.test(part)) continue;
     const key = part.slice(0, index).trim().toLowerCase();
     const value = part.slice(index + 1).replace(/!important/gi, '').trim();
     if (key && value) out[key] = value;
@@ -213,9 +220,19 @@ function selectorSpecificity(selector: string): number {
 /**
  * Collects the rules of <style> blocks, with any selector the browser understands
  * (`.mcnTextContent p`, `#hero h1`, `td > a.btn`). Media queries with a condition
- * (`max-width`, `prefers-color-scheme`…) are mobile/dark overrides and are skipped;
- * plain `@media screen { … }` wrappers are read.
+ * (`max-width`, `prefers-color-scheme`…) are mobile/dark overrides and are skipped.
+ * Plain `@media screen { … }` wrappers are read, and so is `min-width` up to the usual
+ * e-mail width: that is where MJML and other mobile-first tools put the desktop layout.
  */
+function isDesktopMedia(query: string): boolean {
+  if (/^@media\b[^(]*$/i.test(query)) return !/\bprint\b/i.test(query);
+  const conditions = query.match(/\([^)]*\)/g) || [];
+  return conditions.every((condition) => {
+    const minWidth = condition.match(/^\(\s*min-width\s*:\s*([\d.]+)px\s*\)$/i);
+    return Boolean(minWidth) && Number(minWidth![1]) <= 620;
+  });
+}
+
 function parseStylesheets(doc: Document): SheetRule[] {
   const rules: SheetRule[] = [];
   const parseCss = (css: string) => {
@@ -234,11 +251,12 @@ function parseStylesheets(doc: Document): SheetRule[] {
       const body = css.slice(open + 1, j - 1);
       i = j;
       if (selectorText.startsWith('@')) {
-        if (/^@media\b/i.test(selectorText) && !selectorText.includes('(')) parseCss(body);
+        if (/^@media\b/i.test(selectorText) && isDesktopMedia(selectorText)) parseCss(body);
         continue;
       }
       const decls = parseDeclarations(body);
       if (!Object.keys(decls).length) continue;
+      const important = parseDeclarations(body, true);
       for (const raw of selectorText.split(',')) {
         const selector = raw.trim();
         if (!selector || DYNAMIC_SELECTOR.test(selector)) continue;
@@ -247,7 +265,7 @@ function parseStylesheets(doc: Document): SheetRule[] {
         } catch {
           continue;
         }
-        rules.push({ selector, specificity: selectorSpecificity(selector), order: rules.length, decls });
+        rules.push({ selector, specificity: selectorSpecificity(selector), order: rules.length, decls, important });
       }
     }
   };
@@ -278,6 +296,38 @@ function parsePx(raw?: string | null): number | undefined {
   if (!raw) return undefined;
   const match = String(raw).trim().match(/^([\d.]+)\s*(px)?$/i);
   return match ? parseFloat(match[1]) : undefined;
+}
+
+interface Padding { top: number; right: number; bottom: number; left: number }
+
+/** Padding in px from the shorthand and the longhand properties. */
+function parsePadding(s: Styles): Padding {
+  const px = (value?: string) => {
+    const match = String(value ?? '').trim().match(/^([\d.]+)(px|pt|em|rem)?$/i);
+    if (!match) return undefined;
+    const n = parseFloat(match[1]);
+    return /em$/i.test(match[2] || '') ? n * 16 : /pt/i.test(match[2] || '') ? (n * 4) / 3 : n;
+  };
+  const parts = (s.padding || '').trim().split(/\s+/).filter(Boolean).map((part) => px(part) ?? 0);
+  const [top = 0, right = top, bottom = top, left = right] = parts;
+  return {
+    top: px(s['padding-top']) ?? top,
+    right: px(s['padding-right']) ?? right,
+    bottom: px(s['padding-bottom']) ?? bottom,
+    left: px(s['padding-left']) ?? left,
+  };
+}
+
+interface Border { width: number; color?: string }
+
+/** A border drawn on every side (buttons, cards); single-side lines are dividers. */
+function parseBorder(s: Styles): Border | null {
+  const declaration = [s.border, s['border-width'], s['border-style']].filter(Boolean).join(' ');
+  if (!declaration || /\b(none|hidden)\b/i.test(declaration) || !/solid|dashed|dotted|double/i.test(declaration)) return null;
+  const width = declaration.match(/([\d.]+)px/);
+  const value = width ? parseFloat(width[1]) : 1;
+  if (!(value > 0)) return null;
+  return { width: Math.min(8, Math.round(value) || 1), color: parseColor(s['border-color']) || parseColor(s.border) };
 }
 
 function classTokens(el: Element): string[] {
@@ -357,9 +407,10 @@ class BlockImporter {
   private counter = 0;
   private totalTextLength = 0;
 
-  constructor(readonly doc: Document) {
+  constructor(readonly doc: Document, private readonly contentBg?: string) {
     this.rules = parseStylesheets(doc);
     this.removeInvisibleContent();
+    this.markLinklessButtons();
     this.totalTextLength = this.textLength(doc.body);
   }
 
@@ -384,7 +435,10 @@ class BlockImporter {
     const attr = (name: string) => el.getAttribute(name);
 
     const align = attr('align');
-    if (align) s['text-align'] = align.toLowerCase();
+    // Kept apart from CSS text-align: on a <table> it positions the table itself, and
+    // elsewhere browsers don't let it through to the text of nested tables.
+    if (align) s['x-align'] = align.toLowerCase();
+    else if (tag === 'center') s['x-align'] = 'center';
     const bgcolor = attr('bgcolor');
     if (bgcolor) s['background-color'] = bgcolor;
     const width = attr('width');
@@ -400,10 +454,12 @@ class BlockImporter {
       if (Number.isInteger(size) && size >= 1 && size <= 7) s['font-size'] = `${FONT_TAG_SIZES[size - 1]}px`;
     }
 
-    for (const rule of this.rules) {
-      if (el.matches(rule.selector)) Object.assign(s, rule.decls);
-    }
-    Object.assign(s, parseDeclarations(attr('style') || ''));
+    const matching = this.rules.filter((rule) => el.matches(rule.selector));
+    const inline = attr('style') || '';
+    for (const rule of matching) Object.assign(s, rule.decls);
+    Object.assign(s, parseDeclarations(inline));
+    for (const rule of matching) Object.assign(s, rule.important);
+    if (/!important/i.test(inline)) Object.assign(s, parseDeclarations(inline, true));
 
     if (!s['background-color'] && s.background && parseRgba(s.background)) s['background-color'] = s.background;
     if (s.font) this.expandFontShorthand(s);
@@ -448,15 +504,32 @@ class BlockImporter {
   }
 
   private align(el: Element): Align | undefined {
+    let insideTable = false;
     return this.up(el, (e): Align | undefined => {
-      if (e.tagName.toLowerCase() === 'center') return 'center';
-      const v = this.styles(e)['text-align'];
+      const isTable = e.tagName.toLowerCase() === 'table';
+      const s = this.styles(e);
+      const v = s['text-align'] || (insideTable || isTable ? undefined : s['x-align']);
+      if (isTable && e !== el) insideTable = true;
       if (v === 'left' || v === 'center' || v === 'right' || v === 'justify') return v;
       if (v === 'middle') return 'center';
       if (v === 'start') return 'left';
       if (v === 'end') return 'right';
       return undefined;
     });
+  }
+
+  /** Where a box (image, button, its table) sits: its own margins/align, then its container. */
+  private boxAlign(el: Element): 'left' | 'center' | 'right' {
+    const s = this.styles(el);
+    const own = el.tagName.toLowerCase() === 'table' ? s['x-align'] : undefined;
+    if (own === 'center' || own === 'right' || own === 'left') return own;
+    const margins = (s.margin || '').trim().split(/\s+/);
+    const right = s['margin-right'] || margins[1] || margins[0];
+    const left = s['margin-left'] || margins[3] || margins[1] || margins[0];
+    if (left === 'auto' && right === 'auto') return 'center';
+    if (left === 'auto') return 'right';
+    const inherited = this.align(el);
+    return inherited === 'center' || inherited === 'right' ? inherited : 'left';
   }
 
   private fontFamily(el: Element): string | undefined {
@@ -548,7 +621,9 @@ class BlockImporter {
     const s = this.styles(img);
     const rawWidth = s.width || '';
     const percent = rawWidth.match(/^([\d.]+)%$/);
-    const w = percent ? (parseFloat(percent[1]) / 100) * 600 : parsePx(rawWidth);
+    // A percentage is relative to the nearest box with a fixed width (MJML: td width:280px).
+    const box = percent && img.parentElement ? this.up(img.parentElement, (e) => parsePx(this.styles(e).width)) : undefined;
+    const w = percent ? (parseFloat(percent[1]) / 100) * Math.min(600, box ?? 600) : parsePx(rawWidth);
     return { w, h: parsePx(s.height) };
   }
 
@@ -603,12 +678,31 @@ class BlockImporter {
     }
   }
 
+  /**
+   * Template tools export a button without a destination as plain text in a painted box
+   * (MJML: `<p style="display:inline-block;background;padding">`). It is still a button.
+   */
+  private markLinklessButtons() {
+    this.doc.body.querySelectorAll('p, span, div').forEach((el) => {
+      const s = this.styles(el);
+      if (!/^inline-(block|table|flex)$/.test(s.display || '')) return;
+      if (!parseColor(s['background-color']) && !parseBorder(s)) return;
+      const text = meaningfulText(el);
+      if (!text || text.length > 40 || el.closest('a, [data-r9-button], [data-block-id]')) return;
+      if (el.querySelector(`a, img, ${BLOCK_SELECTOR}`)) return;
+      const padding = parsePadding(s);
+      if (padding.left >= 10 && padding.right >= 10 && padding.top >= 6 && padding.bottom >= 6) el.setAttribute('data-r9-button', '1');
+    });
+  }
+
   private isButtonAnchorStyle(el: Element): boolean {
     const s = this.styles(el);
     if (parseColor(s['background-color'])) return true;
-    const hasPadding = Boolean(s.padding || s['padding-top'] || s['padding-left'] || s['padding-right']);
-    const hasBorder = Boolean(s.border && !/^(none|0)/.test(s.border));
-    if ((hasPadding || hasBorder || s['border-radius']) && /^(block|inline-block|table|table-cell)/.test(s.display || '')) return true;
+    const padding = parsePadding(s);
+    const hasPadding = padding.top + padding.left > 0;
+    const hasBorder = Boolean(parseBorder(s));
+    if (hasBorder && padding.top >= 4 && padding.left >= 8) return true;
+    if (hasBorder && /^(block|inline-block|table|table-cell)/.test(s.display || '')) return true;
     return Boolean(s['border-radius'] && (hasPadding || hasBorder));
   }
 
@@ -638,7 +732,14 @@ class BlockImporter {
     for (let depth = 0; current && current !== this.doc.body && depth < 4; depth += 1, current = current.parentElement) {
       if (meaningfulText(current) !== text || this.significantImages(current).length) return null;
       const s = this.styles(current);
-      if (!this.ownBg(current)) continue;
+      const bg = this.ownBg(current);
+      if (!bg) {
+        // "Ghost" button: transparent, drawn only by its border.
+        if (parseBorder(s) && text.length <= 40 && (parsePadding(s).left >= 8 || parsePadding(as).left >= 8)) return current;
+        continue;
+      }
+      // Same color as what is behind it: just a link inside a colored section (menus).
+      if (current.parentElement && !s['border-radius'] && bg === this.inheritedBg(current.parentElement)) continue;
       const boxed = Boolean(s['border-radius'])
         || ((Boolean(s.padding || s['padding-top']) || current.hasAttribute('height') || anchorHasPadding) && text.length <= 40);
       if (boxed) return current;
@@ -691,7 +792,17 @@ class BlockImporter {
   /** Converts inline nodes into the rich-text subset used by the editor. */
   private inlineHtml(nodes: Node[]): string {
     const wrapper = this.doc.createElement('div');
-    nodes.forEach((node) => wrapper.appendChild(this.cloneWithStyles(node)));
+    // Menu links kept apart by their own padding would be glued together as plain text.
+    const visible = nodes.filter((node) => meaningfulText(node));
+    const isMenu = visible.length > 1 && visible.every((node) => {
+      if (node.nodeType !== ELEMENT_NODE || (node as Element).tagName.toLowerCase() !== 'a') return false;
+      const padding = parsePadding(this.styles(node as Element));
+      return padding.left + padding.right >= 10 && meaningfulText(node).length <= 30;
+    });
+    (isMenu ? visible : nodes).forEach((node, index) => {
+      if (isMenu && index) wrapper.appendChild(this.doc.createTextNode(' \u00a0|\u00a0 '));
+      wrapper.appendChild(this.cloneWithStyles(node));
+    });
     this.cleanInline(wrapper);
     return finalizeInlineHtml(wrapper.innerHTML);
   }
@@ -730,12 +841,15 @@ class BlockImporter {
           this.unwrap(el);
           continue;
         }
-        const color = parseColor(this.styles(el).color);
+        const own = this.styles(el);
+        const color = own.color === 'inherit' ? 'inherit' : parseColor(own.color);
+        const undecorated = /none/.test(own['text-decoration'] || '');
         Array.from(el.attributes).forEach((a) => {
           if (a.name !== 'href' && a.name !== 'title') el.removeAttribute(a.name);
         });
         el.setAttribute('target', '_blank');
-        if (color) el.setAttribute('style', `color: ${color};`);
+        const look = [color && `color: ${color};`, undecorated && 'text-decoration: none;'].filter(Boolean);
+        if (look.length) el.setAttribute('style', look.join(' '));
         // Icon-only links would become invisible once the icon is dropped.
         if (!meaningfulText(el)) el.textContent = fallbackLabel || href.replace(/^(https?:\/\/|mailto:|tel:)/, '').replace(/\/$/, '');
         continue;
@@ -832,6 +946,11 @@ class BlockImporter {
     if (SKIP_TAGS.has(tag)) return;
 
     if (el.hasAttribute('data-block-id')) {
+      const table = el.hasAttribute('data-r9-type') ? this.parseR9Table(el) : null;
+      if (table) {
+        this.push(table, el.getAttribute('data-block-id'));
+        return;
+      }
       const block = this.parseR9Block(el);
       if (block) {
         this.push(this.restoreR9Extras(el, block), el.getAttribute('data-block-id'));
@@ -870,10 +989,14 @@ class BlockImporter {
       this.push(social);
       return;
     }
-    const columns = containsR9 ? null : this.tryColumns(el);
-    if (columns) {
-      this.push(columns);
-      return;
+    const cells = containsR9 ? null : this.sideBySideCells(el);
+    if (cells) {
+      if (this.emitMenu(cells, ctx)) return;
+      const columns = this.tryColumns(el, cells, ctx);
+      if (columns) {
+        this.push(columns);
+        return;
+      }
     }
 
     const text = meaningfulText(el);
@@ -992,7 +1115,10 @@ class BlockImporter {
       if (heading === 'h1' || heading === 'h2' || fontSizePx >= 24) type = 'title';
       else if (heading || fontSizePx >= 20 || (fontSizePx >= 18 && common.isBold)) type = 'subtitle';
     }
-    this.push({ ...common, type, text: html, textColor: color, bgColor: this.blockBg(source, color) });
+    let bgColor = this.blockBg(source, color);
+    // Text written over a photo: the photo becomes its own block, so the text needs a background.
+    if (this.contentBg && color && contrastRatio(color, bgColor || this.contentBg) < 1.6) bgColor = readableTextOn(color) === '#ffffff' ? '#ffffff' : '#334155';
+    this.push({ ...common, type, text: html, textColor: color, bgColor });
   }
 
   /**
@@ -1002,8 +1128,10 @@ class BlockImporter {
    */
   private blockBg(el: Element, textColor?: string): string | undefined {
     const owner = this.up(el, (e) => (this.ownBg(e) ? e : undefined));
-    if (!owner) return undefined;
+    if (!owner) return this.contentBg && this.contentBg !== '#ffffff' ? '#ffffff' : undefined;
     const bg = this.ownBg(owner)!;
+    // Converting along with the e-mail settings: only what differs from the card is painted.
+    if (this.contentBg) return bg === this.contentBg ? undefined : bg;
     if (this.isPageWrapper(owner)) {
       return textColor && contrastRatio(textColor, '#ffffff') < 2 ? bg : undefined;
     }
@@ -1027,11 +1155,41 @@ class BlockImporter {
     if (lines.length) this.pushTextBlock(lines.join('<br/>'), meaningfulText(list), items[0], [], ctx, 'text');
   }
 
+  /**
+   * An image often sits in a table just as wide as itself (MJML and most builders do it);
+   * then what counts is where that table is, not the alignment inside it.
+   */
+  private imageAlign(img: Element, width: number): 'left' | 'center' | 'right' {
+    let box = img;
+    for (;;) {
+      const align = this.boxAlign(box);
+      const table: Element | null | undefined = box.parentElement?.closest('table');
+      if (align !== 'left' || !table || this.significantImages(table).length > 1 || meaningfulText(table)) return align;
+      const tableWidth = this.styles(table).width || '';
+      if (/%$/.test(tableWidth) || (parsePx(tableWidth) ?? 0) > width + 40) return align;
+      box = table;
+    }
+  }
+
+  /** Space above and below an image that is alone in its cells. */
+  private imageSpace(img: Element): { top: number; bottom: number } {
+    let top = 0;
+    let bottom = 0;
+    for (let el = img.parentElement; el && el !== this.doc.body; el = el.parentElement) {
+      if (this.significantImages(el).length > 1 || meaningfulText(el)) break;
+      const padding = parsePadding(this.styles(el));
+      top += padding.top || 0;
+      bottom += padding.bottom || 0;
+    }
+    return { top: Math.min(60, top), bottom: Math.min(60, bottom) };
+  }
+
   private pushImage(img: Element, ctx: WalkContext) {
     const src = img.getAttribute('src');
     if (!src) return;
     const { w } = this.imageSize(img);
-    const align = this.align(img);
+    const alignment = (w ?? 600) >= 400 ? 'center' : this.imageAlign(img, w ?? 600);
+    const space = this.imageSpace(img);
     const link = img.closest('a');
     const isHeader = ctx.inHeader
       || classTokens(img).includes('email-header-img')
@@ -1041,8 +1199,14 @@ class BlockImporter {
       imageUrl: src,
       imageAlt: img.getAttribute('alt') || undefined,
       imageLink: link?.getAttribute('href') || undefined,
-      imageWidthPx: Math.round(Math.max(80, Math.min(1200, w ?? 600))),
-      alignment: align === 'left' || align === 'right' ? align : 'center',
+      // Without a declared width the image fills the card, whatever its width is.
+      imageWidthPx: w === undefined && this.contentBg ? undefined : Math.round(Math.max(80, Math.min(1200, w ?? 600))),
+      imageRadius: parsePx(this.styles(img)['border-radius']) || undefined,
+      alignment,
+      paddingTop: space.top || undefined,
+      paddingBottom: space.bottom || undefined,
+      // Small images line up with the text instead of touching the edge of the card.
+      paddingX: this.contentBg && alignment !== 'center' ? DEFAULT_PADDING.text[2] : undefined,
       bgColor: this.blockBg(img),
     });
   }
@@ -1055,26 +1219,39 @@ class BlockImporter {
     const linkEl = anchor.tagName.toLowerCase() === 'a' ? anchor : anchor.closest('a');
     const inner = this.deepestSingleChild(anchor);
     const cell = this.buttonCell(anchor);
+    const positioned = cell ? cell.closest('table') || cell : anchor;
+    const boxes = [anchor, inner, ...(cell ? [cell] : [])];
+    const border = boxes.map((el) => parseBorder(this.styles(el))).find(Boolean) || null;
     const bg = this.ownBg(anchor)
       || (inner !== anchor ? this.ownBg(inner) : undefined)
       || (cell ? this.ownBg(cell) : undefined)
-      || '#4f46e5';
+      || (border ? this.inheritedBg(positioned) || '#ffffff' : '#4f46e5');
     let textColor = parseColor(this.styles(inner).color) || parseColor(this.styles(anchor).color) || this.color(anchor);
     if (!textColor || contrastRatio(bg, textColor) < 2) textColor = readableTextOn(bg);
 
-    const positioned = cell ? cell.closest('table') || cell : anchor;
-    const align = this.align(positioned);
+    const align = this.boxAlign(positioned);
+    // Shape: whichever box draws it, link first.
+    const radius = boxes.map((el) => this.styles(el)['border-radius']).find(Boolean);
+    const radiusPx = radius ? (/%/.test(radius) ? 60 : parsePx(radius.split(/\s+/)[0])) : 0;
+    const paddings = boxes.map((el) => parsePadding(this.styles(el)));
+    const padY = Math.max(...paddings.map((p) => Math.round((p.top + p.bottom) / 2)));
+    const padX = Math.max(...paddings.map((p) => Math.round((p.left + p.right) / 2)));
     const outerBg = this.blockBg(positioned.parentElement || positioned);
     const widthDecl = `${this.styles(anchor).width || ''} ${cell ? this.styles(cell.closest('table') || cell).width || '' : ''}`;
 
     return {
       type: 'button',
       buttonLabel: meaningfulText(anchor),
-      buttonUrl: linkEl?.getAttribute('href') || '#',
+      buttonUrl: linkEl?.getAttribute('href') || '',
       buttonBgColor: bg,
       buttonTextColor: textColor,
+      buttonRadius: Math.min(60, radiusPx ?? 0),
+      buttonBorderWidth: border?.width,
+      buttonBorderColor: border ? border.color || textColor : undefined,
+      buttonPaddingY: padY >= 4 ? padY : undefined,
+      buttonPaddingX: padX >= 8 ? padX : undefined,
       buttonWidth: /100%/.test(widthDecl) ? 'full' : 'auto',
-      alignment: align === 'left' || align === 'right' ? align : 'center',
+      alignment: align,
       fontSizePx: this.fontSize(inner),
       isBold: this.bold(inner),
       isItalic: this.italic(inner) || undefined,
@@ -1084,90 +1261,203 @@ class BlockImporter {
     };
   }
 
+  /** Declared width as a fraction of the row, when it can be told. */
+  private widthFraction(el: Element): number | undefined {
+    const s = this.styles(el);
+    const read = (value?: string) => {
+      const percent = value?.match(/^([\d.]+)%$/);
+      if (percent) return parseFloat(percent[1]) / 100;
+      const px = parsePx(value);
+      return px ? px / 600 : undefined;
+    };
+    const width = read(s.width);
+    // Hybrid ("fluid") columns are width:100% with a max-width.
+    if (width === undefined || width >= 0.95) return read(s['max-width']) ?? width;
+    return width;
+  }
+
   /**
-   * A table row with 2–3 cells that each hold an image or a button (product grid,
-   * "two cards side by side"). Data tables and text-only layouts are left alone.
+   * The content cells of an element whose children are laid out horizontally: a table
+   * row, or the inline-block/float columns that responsive e-mails (MJML, hybrid) use.
    */
-  private tryColumns(row: Element): NewBlock | null {
-    // No page-wrapper check: a grid can be most of a short e-mail; the per-cell limits
-    // below (≤ 400 chars, ≤ 1 image, ≤ 1 button) already exclude whole-layout rows.
-    if (row.tagName.toLowerCase() !== 'tr') return null;
-    const cells = Array.from(row.children).filter((child) => /^t[dh]$/i.test(child.tagName));
-    const contentCells = cells.filter((cell) => meaningfulText(cell) || this.significantImages(cell).length);
-    if (contentCells.length < MIN_COLUMNS || contentCells.length > MAX_COLUMNS) return null;
+  private sideBySideCells(el: Element): Element[] | null {
+    const hasContent = (cell: Element) => Boolean(meaningfulText(cell)) || this.significantImages(cell).length > 0;
+    if (el.tagName.toLowerCase() === 'tr') {
+      const cells = Array.from(el.children).filter((child) => /^t[dh]$/i.test(child.tagName) && hasContent(child));
+      return cells.length >= MIN_COLUMNS ? cells : null;
+    }
+    if (Array.from(el.childNodes).some((node) => node.nodeType === TEXT_NODE && meaningfulText(node))) return null;
+    const children = Array.from(el.children).filter(hasContent);
+    if (children.length < MIN_COLUMNS) return null;
+    const own = this.styles(el);
+    const isFlexRow = /flex/.test(own.display || '') && !/column/.test(own['flex-direction'] || '');
+    const isHorizontal = (child: Element) => {
+      const s = this.styles(child);
+      const fraction = this.widthFraction(child);
+      if (fraction !== undefined && fraction > 0.8) return false;
+      if (isFlexRow) return true;
+      const floats = /^(left|right)$/.test(s.float || '')
+        || (child.tagName.toLowerCase() === 'table' && /^(left|right)$/i.test(child.getAttribute('align') || ''));
+      if (!floats && !/^(inline-block|inline-table|table-cell)$/.test(s.display || '')) return false;
+      return fraction !== undefined || this.isButtonAnchor(child);
+    };
+    if (!children.every(isHorizontal)) return null;
+    const total = children.reduce((sum, child) => sum + (this.widthFraction(child) ?? 0), 0);
+    return total <= 1.1 ? children : null;
+  }
+
+  /** A row of short links (navigation menu) becomes one line of text instead of a stack. */
+  private emitMenu(cells: Element[], ctx: WalkContext): boolean {
+    if (cells.length < 2) return false;
+    const anchors: Element[] = [];
+    for (const cell of cells) {
+      const text = meaningfulText(cell);
+      if (/^[|•·\-–—/]+$/.test(text)) continue; // separators between the links
+      const anchor = this.soleAnchor(cell);
+      if (!anchor?.getAttribute('href') || text.length > 30) return false;
+      if (this.significantImages(cell).length || this.isButtonAnchor(anchor)) return false;
+      anchors.push(anchor);
+    }
+    if (anchors.length < 2) return false;
+    const html = anchors.map((anchor) => this.inlineHtml([anchor])).join(' &nbsp;|&nbsp; ');
+    this.pushTextBlock(html, anchors.map(meaningfulText).join(' | '), anchors[0].parentElement || anchors[0], [], ctx, ctx.inFooter ? undefined : 'text');
+    const block = this.blocks[this.blocks.length - 1];
+    if (block.type === 'text') block.alignment = 'center';
+    return true;
+  }
+
+  /** Image, then text, then button: the only order a column of the editor can show. */
+  private followsColumnOrder(cell: Element, image?: Element, button?: Element): boolean {
+    const walker = this.doc.createTreeWalker(cell, 4);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!meaningfulText(node) || button?.contains(node)) continue;
+      if (image && (node.compareDocumentPosition(image) & 4)) return false; // image after text
+      if (button && (node.compareDocumentPosition(button) & 2)) return false; // button before text
+    }
+    return true;
+  }
+
+  /**
+   * 2 to 4 cells side by side: product grid, cards, photo next to a text. Data tables,
+   * "logo | link" headers and whole-layout rows are left alone.
+   */
+  private tryColumns(row: Element, contentCells: Element[], ctx: WalkContext): NewBlock | null {
+    if (contentCells.length > MAX_COLUMNS) return null;
 
     const parsed: Array<{ cell: Element; image?: Element; button?: Element }> = [];
     for (const cell of contentCells) {
-      if (this.textLength(cell) > 400) return null;
+      if (this.textLength(cell) > 700) return null;
       const images = this.significantImages(cell);
       if (images.length > 1) return null;
-      const buttons = Array.from(cell.querySelectorAll('a, [data-r9-button]')).filter((a) => this.isButtonAnchor(a));
+      const candidates = [cell, ...Array.from(cell.querySelectorAll('a, [data-r9-button]'))];
+      const buttons = candidates.filter((a) => this.isButtonAnchor(a));
       if (buttons.length > 1) return null;
       // Nested multi-row layouts are walked normally.
-      if (cell.querySelectorAll('tr').length > 6) return null;
+      if (cell.querySelectorAll('tr').length > 8) return null;
+      if (!this.followsColumnOrder(cell, images[0], buttons[0])) return null;
       parsed.push({ cell, image: images[0], button: buttons[0] });
     }
     const withImage = parsed.filter((p) => p.image).length;
     const withButton = parsed.filter((p) => p.button).length;
-    if (withImage < 2 && withButton < parsed.length) return null;
+    const isGrid = withImage >= 2 || withButton === parsed.length;
+    const isMediaObject = parsed.length === 2 && withImage === 1 && parsed.some((p) => !p.image && this.textLength(p.cell) >= 40);
+    const isTextColumns = !ctx.inFooter && withImage === 0 && parsed.every((p) => this.textLength(p.cell) >= 40)
+      && !this.isDataTableRow(row);
+    if (!isGrid && !isMediaObject && !isTextColumns) return null;
 
+    // Typography comes from the longest text; pieces that differ carry their own style.
+    const textSource = parsed
+      .flatMap(({ cell, button }) => {
+        const found: Array<{ parent: Element; length: number }> = [];
+        const walker = this.doc.createTreeWalker(cell, 4);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const parent = node.parentElement;
+          const length = meaningfulText(node).length;
+          if (parent && length && !button?.contains(parent)) found.push({ parent, length });
+        }
+        return found;
+      })
+      .sort((x, y) => y.length - x.length)[0]?.parent;
+    const base = textSource
+      ? { size: this.fontSize(textSource), color: this.color(textSource) }
+      : { size: 14, color: undefined };
     const columns: ColumnCell[] = parsed.map(({ cell, image, button }) => {
       const out: ColumnCell = {};
-      const clone = this.cloneWithStyles(cell);
-      // Locate the image/button in the clone by their position among same-tag elements.
-      const indexIn = (el: Element | undefined, selector: string) => (el ? Array.from(cell.querySelectorAll(selector)).indexOf(el) : -1);
-      const imageIndex = indexIn(image, 'img');
-      const buttonIndex = indexIn(button, 'a, [data-r9-button]');
-      const cloneButton = buttonIndex >= 0 ? clone.querySelectorAll('a, [data-r9-button]')[buttonIndex] : null;
-      const cloneImage = imageIndex >= 0 ? clone.querySelectorAll('img')[imageIndex] : null;
-
+      if (button === cell) {
+        const props = this.buttonProps(cell);
+        return { buttonLabel: props.buttonLabel, buttonUrl: props.buttonUrl };
+      }
       if (image) {
+        const { w } = this.imageSize(image);
         out.imageUrl = image.getAttribute('src') || undefined;
         out.imageAlt = image.getAttribute('alt') || undefined;
         out.imageLink = image.closest('a')?.getAttribute('href') || undefined;
+        out.imageWidthPx = w && w < (600 / parsed.length) * 0.75 ? Math.round(w) : undefined;
       }
       if (button) {
         const props = this.buttonProps(button);
         out.buttonLabel = props.buttonLabel;
         out.buttonUrl = props.buttonUrl;
       }
-      cloneButton?.remove();
-      if (cloneImage) {
-        const imageLink = cloneImage.closest('a');
-        if (imageLink && !meaningfulText(imageLink)) imageLink.remove();
-        else cloneImage.remove();
-      }
-      const html = this.inlineHtml(Array.from(clone.childNodes));
-      if (htmlToPlainLines(html).length) out.text = html;
+      const text = this.columnText(cell, button, base);
+      if (text) out.text = text;
       return out;
     });
 
-    // Typography comes from the first text in the first cell that has any.
-    const textSource = parsed
-      .map(({ cell, button }) => {
-        const walker = this.doc.createTreeWalker(cell, 4);
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          const parent = node.parentElement;
-          if (parent && meaningfulText(node) && !(button && button.contains(parent))) return parent;
-        }
-        return null;
-      })
-      .find(Boolean);
     const firstButton = parsed.find((p) => p.button)?.button;
     const buttonStyle = firstButton ? this.buttonProps(firstButton) : null;
     const align = textSource ? this.align(textSource) : this.align(contentCells[0]);
+    const [first, second] = contentCells.map((cell) => this.widthFraction(cell));
+    // An icon next to a text: the text gets the room even when the widths are not declared.
+    const iconIndex = isMediaObject ? columns.findIndex((column) => column.imageUrl && (column.imageWidthPx ?? 999) <= 160) : -1;
+    const share = iconIndex >= 0 ? (iconIndex === 0 ? 0.3 : 0.7)
+      : contentCells.length === 2 && first && second ? first / (first + second) : 0.5;
 
     return {
       type: 'columns',
       columns,
+      columnRatio: share < 0.43 ? '1-2' : share > 0.57 ? '2-1' : undefined,
+      buttonRadius: buttonStyle?.buttonRadius,
+      buttonBorderWidth: buttonStyle?.buttonBorderWidth,
+      buttonBorderColor: buttonStyle?.buttonBorderColor,
+      buttonPaddingY: buttonStyle?.buttonPaddingY,
+      buttonPaddingX: buttonStyle?.buttonPaddingX,
       textColor: textSource ? this.color(textSource) : undefined,
       fontSizePx: textSource ? this.fontSize(textSource) : undefined,
       fontFamily: textSource ? this.fontFamily(textSource) : undefined,
+      lineHeight: textSource ? this.lineHeight(textSource, this.fontSize(textSource)) : undefined,
       alignment: align === 'left' || align === 'right' ? align : 'center',
       buttonBgColor: buttonStyle?.buttonBgColor,
       buttonTextColor: buttonStyle?.buttonTextColor,
       bgColor: this.blockBg(row),
     };
+  }
+
+  /** Text of a column, keeping the size, weight and color of each paragraph (name, price, description). */
+  private columnText(cell: Element, button: Element | undefined, base: { size: number; color?: string }): string {
+    const runs: Array<{ nodes: Node[]; container: Element }> = [];
+    this.collectRuns(cell, runs);
+    return runs
+      .filter((run) => !button || !(button.contains(run.container) || run.nodes.some((node) => node.contains(button))))
+      .map((run) => {
+        const { source } = this.runStyleSource(run.nodes, run.container);
+        let html = this.inlineHtml(source === run.container ? run.nodes : Array.from(source.childNodes));
+        if (!htmlToPlainLines(html).length) return '';
+        if (this.bold(source)) html = `<b>${html}</b>`;
+        const color = this.color(source);
+        const size = this.fontSize(source);
+        const style = [color && color !== base.color && `color: ${color};`, size !== base.size && `font-size: ${size}px;`].filter(Boolean).join(' ');
+        return style ? `<span style="${style}">${html}</span>` : html;
+      })
+      .filter(Boolean)
+      .join('<br/>');
+  }
+
+  /** Rows of a table that repeats the same number of text cells are data, not layout. */
+  private isDataTableRow(row: Element): boolean {
+    if (row.tagName.toLowerCase() !== 'tr') return false;
+    const siblings = Array.from(row.parentElement?.children || []).filter((other) => other !== row && this.textLength(other) > 0);
+    return siblings.some((other) => Array.from(other.children).filter((cell) => this.textLength(cell) > 0).length > 1);
   }
 
   private socialKind(anchor: Element): keyof EmailBlock | 'other' | null {
@@ -1188,7 +1478,9 @@ class BlockImporter {
     const marked = classTokens(el).some((t) => /social|redes/.test(t));
     if (socialCount < 2 && !marked) return null;
     const others = anchors.filter((_, i) => !kinds[i]);
-    if (others.length > 1) return null;
+    // Rows made only of icons are social links even when some networks are not known.
+    const onlyIcons = socialCount >= 2 && anchors.every((a) => !meaningfulText(a));
+    if (others.length > 1 && !onlyIcons) return null;
 
     const clone = el.cloneNode(true) as Element;
     clone.querySelectorAll('a').forEach((a) => a.remove());
@@ -1205,7 +1497,10 @@ class BlockImporter {
     const website = others[0]?.getAttribute('href') || anchors.find((_, i) => kinds[i] === 'other')?.getAttribute('href');
     if (website) block.websiteUrl = website;
     const bg = this.blockBg(el);
-    if (bg) block.bgColor = bg;
+    if (bg) {
+      block.bgColor = bg;
+      if (contrastRatio('#4f46e5', bg) < 3) block.socialColor = readableTextOn(bg);
+    }
     return block;
   }
 
@@ -1275,6 +1570,7 @@ class BlockImporter {
     });
     const title = sized.find((r) => r.heading) || [...sized].sort((a, b) => b.size - a.size)[0];
     if (!title.heading && title.size < 20) return null;
+    if (title !== sized[0]) return null; // a banner shows the title first; keep the original order
 
     const htmlOf = (r: typeof title) => this.inlineHtml(r.source === r.container ? r.nodes : Array.from(r.source.childNodes));
     const subtitles = sized.filter((r) => r !== title);
@@ -1350,13 +1646,267 @@ class BlockImporter {
 
   // ----- R9 round trip -------------------------------------------------------
 
-  /** Rebuilds blocks produced by this editor's own compiler (preview or export HTML). */
+  /** Rebuilds a block from the table markup of the current renderer. */
+  private parseR9Table(el: Element): NewBlock | null {
+    const type = el.getAttribute('data-r9-type') as EmailBlock['type'];
+    const td = el.querySelector('td');
+    if (!td || !(type in DEFAULT_PADDING)) return null;
+    const field = (name: string) => el.querySelector(`[data-inline-edit="${name}"]`);
+    const linkColor = this.doc.querySelector('[data-r9-link]')?.getAttribute('data-r9-link');
+    const rich = (node: Element | null): string | undefined => {
+      if (!node) return undefined;
+      const copy = node.cloneNode(true) as Element;
+      // Styles the renderer adds on export; the editor keeps the text free of them.
+      copy.querySelectorAll('[style]').forEach((child) => {
+        const style = child.getAttribute('style') || '';
+        const isDefaultLink = child.tagName === 'A' && linkColor && style.replace(/\s/g, '').startsWith(`color:${linkColor};text-decoration:underline`);
+        const cleaned = isDefaultLink ? style.replace(/^\s*color:[^;]+;\s*text-decoration:\s*underline;?/, '') : style.replace(/^\s*margin:0(?: 0 1em 0)?;?(?:\s*padding:0 0 0 \d+px;?)?/, '');
+        if (cleaned.trim()) child.setAttribute('style', cleaned.trim());
+        else child.removeAttribute('style');
+      });
+      copy.querySelectorAll('a').forEach((child) => { child.removeAttribute('rel'); child.removeAttribute('target'); });
+      return sanitizeRichText(copy.innerHTML).trim().replace(/<br>/g, '<br/>');
+    };
+    const radius = (node: Element | null) => (node ? parsePx(this.styles(node)['border-radius']) : undefined);
+    const alignOf = (node: Element | null): Align | undefined => {
+      const v = node ? this.styles(node)['text-align'] : undefined;
+      return v === 'left' || v === 'center' || v === 'right' || v === 'justify' ? v : undefined;
+    };
+    const typography = (node: Element | null): Partial<NewBlock> => {
+      if (!node) return {};
+      const st = this.styles(node);
+      const deco = st['text-decoration'] || '';
+      const transform = st['text-transform'];
+      return {
+        fontSizePx: parsePx(st['font-size']),
+        fontFamily: normalizeFontFamily(st['font-family']),
+        lineHeight: st['line-height'],
+        isBold: st['font-weight'] === 'bold',
+        isItalic: st['font-style'] === 'italic' || undefined,
+        isUnderline: /underline/.test(deco) || undefined,
+        isStrikethrough: /line-through/.test(deco) || undefined,
+        textTransform: transform === 'uppercase' || transform === 'lowercase' || transform === 'capitalize' ? transform : undefined,
+        alignment: alignOf(node),
+      };
+    };
+    const button = (anchor: Element | null): Partial<NewBlock> => {
+      if (!anchor) return {};
+      const st = this.styles(anchor);
+      const padding = parsePadding(st);
+      const border = anchor.parentElement ? parseBorder(this.styles(anchor.parentElement)) : null;
+      return {
+        buttonBgColor: parseColor(st['background-color']),
+        buttonTextColor: parseColor(st.color),
+        buttonRadius: radius(anchor),
+        buttonBorderWidth: border?.width,
+        buttonBorderColor: border?.color,
+        buttonPaddingY: padding.top || undefined,
+        buttonPaddingX: padding.left || undefined,
+      };
+    };
+    const href = (node: Element | null) => (node?.getAttribute('href') === '#' ? '' : node?.getAttribute('href') || undefined);
+
+    const [top, bottom, x] = DEFAULT_PADDING[type];
+    const padding = parsePadding(this.styles(td));
+    const base: NewBlock = {
+      type,
+      bgColor: this.ownBg(td),
+      hideOnMobile: classTokens(el).includes('r9-hide-mobile') || undefined,
+      paddingTop: padding.top === top ? undefined : padding.top,
+      paddingBottom: padding.bottom === bottom ? undefined : padding.bottom,
+      paddingX: padding.left === x ? undefined : padding.left,
+    };
+
+    switch (type) {
+      case 'header':
+      case 'header_text': {
+        const title = field('headerTitle');
+        const subtitle = field('headerSubtitle');
+        const { lineHeight: _ignored, ...look } = typography(title);
+        return {
+          ...base,
+          ...look,
+          bgColor: undefined,
+          headerTitle: rich(title) || '',
+          headerSubtitle: rich(subtitle),
+          headerBgColor: base.bgColor,
+          headerTextColor: title ? parseColor(this.styles(title).color) : undefined,
+          headerSubtitleColor: subtitle ? parseColor(this.styles(subtitle).color) : undefined,
+          headerSubtitleSizePx: subtitle ? parsePx(this.styles(subtitle)['font-size']) : undefined,
+        };
+      }
+      case 'title':
+      case 'subtitle':
+      case 'text': {
+        const node = field('text');
+        return { ...base, ...typography(node), text: rich(node) || '', textColor: node ? parseColor(this.styles(node).color) : undefined };
+      }
+      case 'button': {
+        const anchor = field('buttonLabel');
+        const { lineHeight: _ignored, alignment: _center, ...look } = typography(anchor);
+        const align = td.getAttribute('align');
+        return {
+          ...base,
+          ...look,
+          ...button(anchor),
+          buttonLabel: rich(anchor) || '',
+          buttonUrl: href(anchor),
+          buttonWidth: anchor && classTokens(anchor).includes('btn-full') ? 'full' : 'auto',
+          alignment: align === 'left' || align === 'right' ? align : 'center',
+        };
+      }
+      case 'image':
+      case 'header_image': {
+        const img = el.querySelector('img');
+        const align = td.getAttribute('align');
+        return {
+          ...base,
+          imageUrl: img?.getAttribute('src') || '',
+          imageAlt: img?.getAttribute('alt') || undefined,
+          imageLink: href(img?.closest('a') || null),
+          imageWidthPx: parsePx(img?.getAttribute('width')),
+          imageRadius: radius(img),
+          imageCaption: rich(field('imageCaption')),
+          alignment: align === 'left' || align === 'right' ? align : 'center',
+        };
+      }
+      case 'coupon': {
+        const code = field('couponCode');
+        const box = el.querySelector('.r9-coupon td');
+        return {
+          ...base,
+          couponCode: rich(code) || '',
+          couponDiscount: rich(field('couponDiscount')),
+          couponTitle: rich(field('couponTitle')),
+          couponExpiry: rich(field('couponExpiry')),
+          couponBgColor: box ? this.ownBg(box) : undefined,
+          couponBorderColor: box ? parseColor(this.styles(box).border) : undefined,
+          fontSizePx: code ? parsePx(this.styles(code)['font-size']) : undefined,
+          textColor: code ? parseColor(this.styles(code).color) : undefined,
+        };
+      }
+      case 'divider': {
+        const line = el.querySelector('.r9-divider td');
+        const declaration = line ? this.styles(line)['border-top'] || '' : '';
+        return {
+          ...base,
+          dividerStyle: /dashed/.test(declaration) ? 'dashed' : /dotted/.test(declaration) ? 'dotted' : 'solid',
+          dividerColor: parseColor(declaration),
+          dividerHeight: parsePx(declaration.split(/\s+/)[0]),
+        };
+      }
+      case 'spacer':
+        return { type, bgColor: base.bgColor, hideOnMobile: base.hideOnMobile, spacerHeight: parsePx(td.getAttribute('height')) };
+      case 'social': {
+        const block: NewBlock = { ...base };
+        const links = Array.from(el.querySelectorAll('a[href]'));
+        links.forEach((a) => {
+          const network = SOCIAL_NETWORKS.find(({ label }) => label.toLowerCase() === meaningfulText(a).toLowerCase());
+          if (network) block[network.key] = a.getAttribute('href') || undefined;
+        });
+        const cellBg = links[0]?.parentElement ? parseColor(this.styles(links[0].parentElement)['background-color']) : undefined;
+        block.socialStyle = cellBg ? 'pill' : 'text';
+        block.socialColor = cellBg || (links[0] ? parseColor(this.styles(links[0]).color) : undefined);
+        block.fontSizePx = links[0] ? parsePx(this.styles(links[0])['font-size']) : undefined;
+        const align = td.getAttribute('align');
+        block.alignment = align === 'left' || align === 'right' ? align : 'center';
+        return block;
+      }
+      case 'footer': {
+        const node = field('footerText');
+        return {
+          ...base,
+          ...typography(node),
+          bgColor: undefined,
+          footerText: rich(node) || '',
+          footerBgColor: base.bgColor,
+          footerTextColor: node ? parseColor(this.styles(node).color) : undefined,
+        };
+      }
+      case 'columns': {
+        const cells = Array.from(el.querySelectorAll('td.r9-col')).slice(0, MAX_COLUMNS);
+        const texts = cells.map((_, i) => field(`columns.${i}.text`));
+        const buttons = cells.map((_, i) => field(`columns.${i}.buttonLabel`));
+        const text = texts.find(Boolean) || null;
+        const { isBold: _bold, ...look } = typography(text);
+        const align = cells[0]?.getAttribute('align');
+        const firstWidth = parseFloat(cells[0]?.getAttribute('width') || '50');
+        return {
+          ...base,
+          ...look,
+          ...button(buttons.find(Boolean) || null),
+          textColor: text ? parseColor(this.styles(text).color) : undefined,
+          alignment: align === 'left' || align === 'right' ? align : 'center',
+          imageRadius: radius(el.querySelector('img')),
+          columnRatio: cells.length === 2 && firstWidth < 45 ? '1-2' : cells.length === 2 && firstWidth > 55 ? '2-1' : undefined,
+          columns: cells.map((cell, i) => {
+            const img = cell.querySelector('img');
+            return {
+              imageUrl: img?.getAttribute('src') || undefined,
+              imageAlt: img?.getAttribute('alt') || undefined,
+              imageLink: href(img?.closest('a') || null),
+              text: rich(texts[i]),
+              buttonLabel: rich(buttons[i]),
+              buttonUrl: href(buttons[i]),
+            };
+          }),
+        };
+      }
+      case 'html': {
+        const css = Array.from(this.doc.querySelectorAll('style'))
+          .flatMap((style) => Array.from((style.textContent || '').matchAll(/\/\*r9-html\*\/([\s\S]*?)\/\*r9-html-end\*\//g)).map((m) => m[1].trim()));
+        return { ...base, html: td.innerHTML.trim(), htmlCss: css.join('\n') || undefined };
+      }
+      default:
+        return null;
+    }
+  }
+
+  // ----- e-mail wide look ----------------------------------------------------
+
+  /** The color most of the text sits on. It is the card, even when the "card" is several stacked tables. */
+  private dominantBg(): string {
+    const weights = new Map<string, number>();
+    const walker = this.doc.createTreeWalker(this.doc.body, 4);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const length = meaningfulText(node).length;
+      if (!length || !node.parentElement) continue;
+      const bg = this.inheritedBg(node.parentElement) || '#ffffff';
+      weights.set(bg, (weights.get(bg) || 0) + length);
+    }
+    return [...weights].sort((a, b) => b[1] - a[1])[0]?.[0] || '#ffffff';
+  }
+
+  /** Page and card colors and the card width, read from the wrappers around the content. */
+  settings(): Partial<EmailData> {
+    const card = this.doc.querySelector('.r9-card');
+    const wrappers: Element[] = [this.doc.body];
+    for (let el: Element | undefined = this.doc.body; el;) {
+      el = Array.from(el.children).find((child) => this.isPageWrapper(child));
+      if (el) wrappers.push(el);
+    }
+    const pageBg = wrappers.map((el) => this.ownBg(el)).find(Boolean);
+    const width = [card, ...wrappers].map((el) => {
+      if (!el) return undefined;
+      const st = this.styles(el);
+      return [parsePx(st['max-width']), parsePx(st.width)].find((w) => w !== undefined && w >= MIN_CONTENT_WIDTH && w <= MAX_CONTENT_WIDTH);
+    }).find((w) => w !== undefined);
+    const link = this.doc.querySelector('[data-r9-link]')?.getAttribute('data-r9-link');
+    return {
+      bodyBgColor: pageBg || '#ffffff',
+      contentBgColor: (card && this.ownBg(card)) || this.dominantBg(),
+      ...(width ? { contentWidthPx: Math.round(width) } : {}),
+      ...(link && parseColor(link) ? { linkColor: link } : {}),
+    };
+  }
+
+  /** Rebuilds blocks from the markup of the first version of this editor (saved or exported HTML). */
   private parseR9Block(el: Element): NewBlock | null {
     const field = (name: string) => el.querySelector(`[data-inline-edit="${name}"]`);
     const bg = this.ownBg(el);
     const htmlOf = (e: Element) => this.inlineHtml(Array.from(e.childNodes));
     const align = (e: Element): Align | undefined => {
-      const v = this.styles(e)['text-align'];
+      const v = this.styles(e)['text-align'] || this.styles(e)['x-align'];
       return v === 'left' || v === 'center' || v === 'right' || v === 'justify' ? v : undefined;
     };
     const typography = (e: Element) => {
@@ -1443,10 +1993,15 @@ class BlockImporter {
     if (buttonLabel) {
       const s = this.styles(buttonLabel);
       const t = typography(buttonLabel);
+      // A link typed inside the label used to push the text out of the button, leaving an
+      // empty button followed by an ordinary link: put them back together.
+      const stray = meaningfulText(buttonLabel) ? null
+        : Array.from(el.querySelectorAll('a[href]')).find((a) => a !== buttonLabel && meaningfulText(a)) || null;
+      const href = (stray || buttonLabel).getAttribute('href') || '';
       return {
         type: 'button',
-        buttonLabel: htmlOf(buttonLabel),
-        buttonUrl: buttonLabel.getAttribute('href') || '#',
+        buttonLabel: stray ? meaningfulText(stray) : htmlOf(buttonLabel),
+        buttonUrl: href === '#' ? '' : href,
         buttonBgColor: parseColor(s['background-color']),
         buttonTextColor: parseColor(s.color),
         buttonWidth: classTokens(buttonLabel).includes('btn-full') ? 'full' : 'auto',
@@ -1616,6 +2171,43 @@ export function extractEmailMeta(html?: string | null): { preheader?: string; su
   const title = clean(doc.querySelector('title')?.textContent || '');
   if (title && title.length <= 200) meta.subject = title;
   return meta;
+}
+
+/** Colors and width of the imported e-mail, for the e-mail settings. */
+export function extractEmailSettings(html?: string | null): Partial<EmailData> {
+  return importEmail(html).settings;
+}
+
+/** Blocks plus the page/card colors they were read against. Use both together. */
+export function importEmail(html?: string | null): { blocks: EmailBlock[]; settings: Partial<EmailData> } {
+  if (!html || typeof html !== 'string' || !html.trim() || typeof DOMParser === 'undefined') return { blocks: [], settings: {} };
+  try {
+    const safeHtml = sanitizeImportHtml(html);
+    const parse = () => new DOMParser().parseFromString(safeHtml, 'text/html');
+    const settings = new BlockImporter(parse()).settings();
+    return { blocks: new BlockImporter(parse(), settings.contentBgColor || '#ffffff').run(), settings };
+  } catch (error) {
+    console.error('Falha ao converter HTML em blocos:', error);
+    return { blocks: [], settings: {} };
+  }
+}
+
+/**
+ * Keeps a design exactly as it is: one HTML block with the original markup, whose
+ * <style> rules travel along. For layouts that blocks can't represent.
+ */
+export function htmlToRawBlock(html: string): EmailBlock | null {
+  if (!html?.trim() || typeof DOMParser === 'undefined') return null;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const css = Array.from(doc.querySelectorAll('style')).map((style) => sanitizeCss(style.textContent)).filter(Boolean).join('\n');
+  // The preheader becomes an e-mail setting; left here it would be sent twice.
+  for (const el of Array.from(doc.body.querySelectorAll('[style]'))) {
+    if (HIDDEN_STYLE.test(el.getAttribute('style') || '')) el.remove();
+    else if (meaningfulText(el)) break;
+  }
+  const markup = sanitizeEmailFragment(doc.body.innerHTML);
+  if (!markup) return null;
+  return normalizeBlock({ type: 'html', html: markup, htmlCss: css });
 }
 
 /** Converts an HTML e-mail (third-party or exported by this editor) into editable blocks. */

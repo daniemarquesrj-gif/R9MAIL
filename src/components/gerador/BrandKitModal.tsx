@@ -3,7 +3,8 @@ import { Loader2, Paintbrush, Upload, X } from 'lucide-react';
 import type { BrandKit } from '../../utils/brandKit';
 import { DEFAULT_BRAND_KIT, normalizeBrandKit } from '../../utils/brandKit';
 import { contrastRatio, readableTextOn } from '../../utils/color';
-import { normalizeLinkInput } from './ColumnsEditor';
+import { normalizeLinkInput } from '../../utils/security';
+import { FONT_FAMILIES } from './properties/fields';
 
 interface BrandKitModalProps {
   isOpen: boolean;
@@ -16,14 +17,6 @@ interface BrandKitModalProps {
   onUploadImage: (file: File) => Promise<string | null>;
 }
 
-const FONT_OPTIONS = [
-  { label: 'Helvetica / Arial', value: 'Helvetica, Arial, sans-serif' },
-  { label: 'Georgia (Serif)', value: 'Georgia, serif' },
-  { label: 'Times New Roman', value: "'Times New Roman', Times, serif" },
-  { label: 'Trebuchet MS', value: "'Trebuchet MS', sans-serif" },
-  { label: 'Verdana', value: 'Verdana, sans-serif' },
-];
-
 const COLOR_FIELDS: Array<{ key: 'headerBgColor' | 'buttonColor' | 'headingColor' | 'textColor'; label: string; hint: string; onWhite: boolean }> = [
   { key: 'headerBgColor', label: 'Cabeçalho', hint: 'Fundo dos banners', onWhite: false },
   { key: 'buttonColor', label: 'Botões', hint: 'Fundo dos botões e destaque do cupom', onWhite: false },
@@ -31,12 +24,14 @@ const COLOR_FIELDS: Array<{ key: 'headerBgColor' | 'buttonColor' | 'headingColor
   { key: 'textColor', label: 'Textos', hint: 'Parágrafos e subtítulos', onWhite: true },
 ];
 
-const SOCIAL_FIELDS: Array<{ key: 'instagramUrl' | 'whatsappUrl' | 'linkedinUrl' | 'facebookUrl' | 'websiteUrl'; label: string; placeholder: string }> = [
+const SOCIAL_FIELDS: Array<{ key: 'instagramUrl' | 'whatsappUrl' | 'linkedinUrl' | 'facebookUrl' | 'youtubeUrl' | 'tiktokUrl' | 'websiteUrl'; label: string; placeholder: string }> = [
   { key: 'websiteUrl', label: 'Site', placeholder: 'https://www.suaempresa.com.br' },
   { key: 'instagramUrl', label: 'Instagram', placeholder: 'https://instagram.com/suaempresa' },
   { key: 'whatsappUrl', label: 'WhatsApp', placeholder: 'https://wa.me/5521999999999' },
   { key: 'linkedinUrl', label: 'LinkedIn', placeholder: 'https://linkedin.com/company/suaempresa' },
   { key: 'facebookUrl', label: 'Facebook', placeholder: 'https://facebook.com/suaempresa' },
+  { key: 'youtubeUrl', label: 'YouTube', placeholder: 'https://youtube.com/@suaempresa' },
+  { key: 'tiktokUrl', label: 'TikTok', placeholder: 'https://tiktok.com/@suaempresa' },
 ];
 
 export const BrandKitModal: React.FC<BrandKitModalProps> = ({ isOpen, kit, isLoading, loadError, onClose, onSave, onUploadImage }) => {
@@ -142,7 +137,7 @@ export const BrandKitModal: React.FC<BrandKitModalProps> = ({ isOpen, kit, isLoa
           <section className="space-y-2">
             <h3 className="font-bold text-slate-800 text-sm">Fonte</h3>
             <select value={draft.fontFamily} onChange={(e) => set('fontFamily', e.target.value)} className="w-full p-2 rounded-lg border border-slate-300 bg-white">
-              {FONT_OPTIONS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+              {FONT_FAMILIES.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
             </select>
             <p className="text-[11px] text-slate-500">Só fontes que aparecem iguais em todos os programas de e-mail.</p>
           </section>
